@@ -1,176 +1,187 @@
--- ============================================================================
--- ប្រព័ន្ធលក់ និងគ្រប់គ្រងអាហារ — អាហារដ្ឋាន ចឹកមី (Chak Mey Food POS)
--- Supabase PostgreSQL Schema & Realtime Configuration
--- ============================================================================
--- វិធីប្រើ: ចម្លងកូដ SQL នេះទៅដាក់ក្នុង Supabase Dashboard -> SQL Editor រួចចុច Run
--- ============================================================================
+-- =====================================================================
+-- អាហារដ្ឋាន ចឹកមី (Chak Mey Restaurant · POS) - Multi-Account Supabase Schema
+-- Run this SQL in: Supabase Dashboard -> SQL Editor -> New query
+-- Supports 3 accounts: owner (full access to both shops), shop2, shop3.
+-- Shop 2 and Shop 3 are completely isolated via branch_id.
+-- Safe to re-run on both fresh and existing databases!
+-- =====================================================================
 
--- 1. FOODS TABLE (បញ្ជីមុខម្ហូប និងភេសជ្ជៈ)
-CREATE TABLE IF NOT EXISTS public.foods (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  category TEXT NOT NULL,
-  initial_letter TEXT NOT NULL DEFAULT '',
-  short_code TEXT NOT NULL DEFAULT '',
-  image TEXT NOT NULL DEFAULT '',
-  cost_price NUMERIC NOT NULL DEFAULT 0,
-  selling_price NUMERIC NOT NULL DEFAULT 0,
-  available BOOLEAN NOT NULL DEFAULT TRUE,
-  deleted BOOLEAN NOT NULL DEFAULT FALSE,
-  created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
-  updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+-- 1. Accounts table (Owner linked to Gmail; Shop 2 & Shop 3 use username + scrypt password hash managed only by owner)
+create table if not exists public.pos_accounts (
+  id text primary key check (id in ('owner', 'shop2', 'shop3')),
+  role text not null check (role in ('owner', 'branch')),
+  branch_id text check (branch_id is null or branch_id in ('shop2', 'shop3')),
+  display_name text not null,
+  username text not null unique,
+  owner_email text,
+  password_hash text not null,
+  session_version integer not null default 1,
+  updated_at timestamptz not null default now()
+);
+alter table public.pos_accounts add column if not exists owner_email text;
+
+-- 2. Tables list (isolated per branch_id: 'shop2' | 'shop3')
+create table if not exists public.pos_tables (
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  name text not null,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  primary key (branch_id, name)
 );
 
-CREATE INDEX IF NOT EXISTS idx_foods_updated_at ON public.foods (updated_at);
-CREATE INDEX IF NOT EXISTS idx_foods_category ON public.foods (category);
-CREATE INDEX IF NOT EXISTS idx_foods_short_code ON public.foods (short_code);
-
--- 2. RESTAURANT TABLES (បញ្ជីតុអាហារ - លំនាំដើម ៥ តុ ហើយអាចបន្ថែម/លុបបាន)
-CREATE TABLE IF NOT EXISTS public.restaurant_tables (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'vacant' CHECK (status IN ('vacant', 'occupied')),
-  active_order_id TEXT NULL,
-  deleted BOOLEAN NOT NULL DEFAULT FALSE,
-  updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+-- 3. Food menu items (isolated per branch_id)
+create table if not exists public.pos_foods (
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  id text not null,
+  name text not null,
+  category text not null default 'ផ្សេងៗ',
+  initial_letter text not null default '',
+  image text not null default '',
+  cost_price numeric(12, 2) not null default 0 check (cost_price >= 0),
+  selling_price numeric(12, 2) not null default 0 check (selling_price >= 0),
+  available boolean not null default true,
+  created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+  updated_at timestamptz not null default now(),
+  primary key (branch_id, id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_restaurant_tables_updated_at ON public.restaurant_tables (updated_at);
-CREATE INDEX IF NOT EXISTS idx_restaurant_tables_sort_order ON public.restaurant_tables (sort_order);
-
--- 3. ORDERS TABLE (វគ្គកុម្ម៉ង់តាមតុនីមួយៗ / Table Order Sessions)
-CREATE TABLE IF NOT EXISTS public.orders (
-  id TEXT PRIMARY KEY,
-  table_id TEXT NOT NULL REFERENCES public.restaurant_tables(id) ON DELETE CASCADE,
-  table_name TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'paid', 'cancelled')),
-  opened_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
-  closed_at BIGINT NULL,
-  updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+-- 4. Active table orders (isolated per branch_id)
+create table if not exists public.pos_table_orders (
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  table_name text not null,
+  items jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (branch_id, table_name)
 );
 
-CREATE INDEX IF NOT EXISTS idx_orders_table_id ON public.orders (table_id);
-CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders (status);
-CREATE INDEX IF NOT EXISTS idx_orders_updated_at ON public.orders (updated_at);
-
--- 4. ORDER ITEMS TABLE (ជួរមុខម្ហូបដាច់ដោយឡែក ដើម្បីការពារការជាន់ទិន្នន័យពេល Sync ព្រមគ្នា)
-CREATE TABLE IF NOT EXISTS public.order_items (
-  id TEXT PRIMARY KEY,
-  order_id TEXT NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
-  table_id TEXT NOT NULL,
-  item_id TEXT NOT NULL,
-  name TEXT NOT NULL,
-  category TEXT NOT NULL DEFAULT '',
-  initial_letter TEXT NOT NULL DEFAULT '',
-  image TEXT NOT NULL DEFAULT '',
-  cost_price NUMERIC NOT NULL DEFAULT 0,
-  selling_price NUMERIC NOT NULL DEFAULT 0,
-  quantity INTEGER NOT NULL DEFAULT 1,
-  note TEXT NULL,
-  status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'served')),
-  device_name TEXT NULL,
-  deleted BOOLEAN NOT NULL DEFAULT FALSE,
-  created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
-  updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+-- 5. Completed sales receipts (isolated per branch_id)
+create table if not exists public.pos_receipts (
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  id text not null,
+  invoice_no text not null,
+  "timestamp" bigint not null,
+  table_no text not null,
+  items jsonb not null default '[]'::jsonb,
+  total_amount numeric(14, 2) not null default 0 check (total_amount >= 0),
+  total_cost numeric(14, 2) not null default 0 check (total_cost >= 0),
+  total_profit numeric(14, 2) not null default 0,
+  cash_received numeric(14, 2) not null default 0 check (cash_received >= 0),
+  change_amount numeric(14, 2) not null default 0 check (change_amount >= 0),
+  payment_method text not null default 'cash' check (payment_method in ('cash', 'khqr', 'card')),
+  notes text,
+  created_at timestamptz not null default now(),
+  primary key (branch_id, id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON public.order_items (order_id);
-CREATE INDEX IF NOT EXISTS idx_order_items_table_id ON public.order_items (table_id);
-CREATE INDEX IF NOT EXISTS idx_order_items_updated_at ON public.order_items (updated_at);
-
--- 5. RECEIPTS TABLE (ប្រវត្តិវិក្កយបត្រលក់សរុប)
-CREATE TABLE IF NOT EXISTS public.receipts (
-  id TEXT PRIMARY KEY,
-  invoice_no TEXT NOT NULL,
-  timestamp BIGINT NOT NULL,
-  table_no TEXT NOT NULL,
-  order_id TEXT NULL,
-  items JSONB NOT NULL DEFAULT '[]'::JSONB,
-  subtotal_amount NUMERIC NOT NULL DEFAULT 0,
-  discount_type TEXT NULL CHECK (discount_type IN ('percent', 'amount')),
-  discount_value NUMERIC NOT NULL DEFAULT 0,
-  discount_amount NUMERIC NOT NULL DEFAULT 0,
-  total_amount NUMERIC NOT NULL DEFAULT 0,
-  total_cost NUMERIC NOT NULL DEFAULT 0,
-  total_profit NUMERIC NOT NULL DEFAULT 0,
-  cash_received NUMERIC NOT NULL DEFAULT 0,
-  change_amount NUMERIC NOT NULL DEFAULT 0,
-  payment_method TEXT NOT NULL DEFAULT 'cash' CHECK (payment_method IN ('cash', 'khqr', 'card')),
-  notes TEXT NULL,
-  device_name TEXT NULL,
-  updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+-- 6. Daily expenses (isolated per branch_id) for true net profit
+create table if not exists public.pos_expenses (
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  id text not null,
+  title text not null,
+  category text not null default 'ផ្សេងៗ',
+  amount numeric(14, 2) not null default 0 check (amount >= 0),
+  expense_date text not null,
+  notes text,
+  created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+  updated_at timestamptz not null default now(),
+  primary key (branch_id, id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_receipts_timestamp ON public.receipts (timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_receipts_updated_at ON public.receipts (updated_at);
+-- Non-destructive migration for existing single-branch tables
+alter table public.pos_tables add column if not exists branch_id text not null default 'shop2';
+alter table public.pos_foods add column if not exists branch_id text not null default 'shop2';
+alter table public.pos_table_orders add column if not exists branch_id text not null default 'shop2';
+alter table public.pos_receipts add column if not exists branch_id text not null default 'shop2';
+alter table public.pos_receipts add column if not exists subtotal_amount numeric(14, 2);
+alter table public.pos_receipts add column if not exists discount_type text;
+alter table public.pos_receipts add column if not exists discount_value numeric(14, 2);
+alter table public.pos_receipts add column if not exists discount_amount numeric(14, 2) default 0;
+alter table public.pos_receipts add column if not exists cash_received_usd numeric(14, 2) default 0;
+alter table public.pos_receipts add column if not exists cash_received_khr numeric(14, 2) default 0;
 
--- ============================================================================
--- SEED DEFAULT 5 TABLES (លំនាំដើម ៥ តុ)
--- ============================================================================
-INSERT INTO public.restaurant_tables (id, name, sort_order, status, active_order_id)
-VALUES
-  ('table-1', 'តុ ១', 1, 'vacant', NULL),
-  ('table-2', 'តុ ២', 2, 'vacant', NULL),
-  ('table-3', 'តុ ៣', 3, 'vacant', NULL),
-  ('table-4', 'តុ ៤', 4, 'vacant', NULL),
-  ('table-5', 'តុ ៥', 5, 'vacant', NULL)
-ON CONFLICT (id) DO NOTHING;
+do $$
+declare
+  pk_name text;
+  pk_cols text[];
+begin
+  -- pos_tables PK -> (branch_id, name)
+  select c.conname, array_agg(a.attname::text order by k.ord)
+    into pk_name, pk_cols
+  from pg_constraint c
+  join unnest(c.conkey) with ordinality as k(attnum, ord) on true
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+  where c.conrelid = 'public.pos_tables'::regclass and c.contype = 'p'
+  group by c.conname;
+  if pk_name is not null and pk_cols <> array['branch_id', 'name'] then
+    execute format('alter table public.pos_tables drop constraint %I', pk_name);
+    alter table public.pos_tables add primary key (branch_id, name);
+  end if;
 
--- ============================================================================
--- ENABLE SUPABASE REALTIME FOR MULTI-DEVICE SYNC
--- ============================================================================
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables
-    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'foods'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.foods;
-  END IF;
+  -- pos_foods PK -> (branch_id, id)
+  pk_name := null; pk_cols := null;
+  select c.conname, array_agg(a.attname::text order by k.ord)
+    into pk_name, pk_cols
+  from pg_constraint c
+  join unnest(c.conkey) with ordinality as k(attnum, ord) on true
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+  where c.conrelid = 'public.pos_foods'::regclass and c.contype = 'p'
+  group by c.conname;
+  if pk_name is not null and pk_cols <> array['branch_id', 'id'] then
+    execute format('alter table public.pos_foods drop constraint %I', pk_name);
+    alter table public.pos_foods add primary key (branch_id, id);
+  end if;
 
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables
-    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'restaurant_tables'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.restaurant_tables;
-  END IF;
+  -- pos_table_orders PK -> (branch_id, table_name)
+  pk_name := null; pk_cols := null;
+  select c.conname, array_agg(a.attname::text order by k.ord)
+    into pk_name, pk_cols
+  from pg_constraint c
+  join unnest(c.conkey) with ordinality as k(attnum, ord) on true
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+  where c.conrelid = 'public.pos_table_orders'::regclass and c.contype = 'p'
+  group by c.conname;
+  if pk_name is not null and pk_cols <> array['branch_id', 'table_name'] then
+    execute format('alter table public.pos_table_orders drop constraint %I', pk_name);
+    alter table public.pos_table_orders add primary key (branch_id, table_name);
+  end if;
 
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables
-    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'orders'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.orders;
-  END IF;
+  -- pos_receipts PK -> (branch_id, id)
+  pk_name := null; pk_cols := null;
+  select c.conname, array_agg(a.attname::text order by k.ord)
+    into pk_name, pk_cols
+  from pg_constraint c
+  join unnest(c.conkey) with ordinality as k(attnum, ord) on true
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+  where c.conrelid = 'public.pos_receipts'::regclass and c.contype = 'p'
+  group by c.conname;
+  if pk_name is not null and pk_cols <> array['branch_id', 'id'] then
+    execute format('alter table public.pos_receipts drop constraint %I', pk_name);
+    alter table public.pos_receipts add primary key (branch_id, id);
+  end if;
+end $$;
 
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables
-    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'order_items'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.order_items;
-  END IF;
-END $$;
+create index if not exists idx_pos_receipts_branch_ts on public.pos_receipts (branch_id, "timestamp" desc);
+create index if not exists idx_pos_expenses_branch_date on public.pos_expenses (branch_id, expense_date desc);
+create index if not exists idx_pos_foods_branch_created on public.pos_foods (branch_id, created_at desc);
+create index if not exists idx_pos_tables_branch_sort on public.pos_tables (branch_id, sort_order asc, created_at asc);
+create index if not exists idx_pos_accounts_username on public.pos_accounts (lower(username));
 
--- ============================================================================
--- ROW LEVEL SECURITY (RLS)
--- NOTE: Configure stricter auth policies when enabling staff login in production
--- ============================================================================
-ALTER TABLE public.foods ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.restaurant_tables ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.order_items ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.receipts ENABLE ROW LEVEL SECURITY;
+-- Enable Row Level Security (RLS) so direct anonymous browser access is blocked.
+-- All reads/writes go through authenticated Next.js server routes using SUPABASE_SERVICE_ROLE_KEY.
+alter table public.pos_accounts enable row level security;
+alter table public.pos_tables enable row level security;
+alter table public.pos_foods enable row level security;
+alter table public.pos_table_orders enable row level security;
+alter table public.pos_receipts enable row level security;
+alter table public.pos_expenses enable row level security;
 
-DO $$
-DECLARE
-  tbl TEXT;
-BEGIN
-  FOREACH tbl IN ARRAY ARRAY['foods', 'restaurant_tables', 'orders', 'order_items', 'receipts']
-  LOOP
-    EXECUTE format('DROP POLICY IF EXISTS "pos_full_access_%s" ON public.%I;', tbl, tbl);
-    EXECUTE format(
-      'CREATE POLICY "pos_full_access_%s" ON public.%I FOR ALL USING (true) WITH CHECK (true);',
-      tbl, tbl
-    );
-  END LOOP;
-END $$;
+-- Ensure server-side service_role always has full privileges on all POS tables
+grant usage on schema public to service_role;
+grant all on table
+  public.pos_accounts,
+  public.pos_tables,
+  public.pos_foods,
+  public.pos_table_orders,
+  public.pos_receipts,
+  public.pos_expenses
+to service_role;

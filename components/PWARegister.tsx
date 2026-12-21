@@ -4,24 +4,23 @@ import { useEffect } from 'react';
 
 export default function PWARegister() {
   useEffect(() => {
-    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+      return;
+    }
 
-    const register = () => {
+    const registerSW = () => {
       navigator.serviceWorker
-        .register('/sw.js', { updateViaCache: 'none' })
-        .then((registration) => {
-          registration.update().catch(() => undefined);
-        })
-        .catch(() => {
-          // Non-fatal in private browsing or restricted iframes
+        .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+        .catch((err) => {
+          console.warn('Service worker registration skipped:', err);
         });
     };
 
     if (document.readyState === 'complete') {
-      register();
+      registerSW();
     } else {
-      window.addEventListener('load', register, { once: true });
-      return () => window.removeEventListener('load', register);
+      window.addEventListener('load', registerSW, { once: true });
+      return () => window.removeEventListener('load', registerSW);
     }
   }, []);
 

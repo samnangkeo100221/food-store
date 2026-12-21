@@ -1,22 +1,36 @@
-// Progressive Web App Service Worker for អាហារដ្ឋាន ចឹកមី - Food POS
-const CACHE_NAME = 'chakmey-pos-cache-v3';
-
-const STATIC_PRECACHE_URLS = [
-  '/',
+const CACHE_NAME = 'chak-mey-pos-v2';
+const PRECACHE_URLS = [
   '/manifest.webmanifest',
-  '/icon.svg',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
+  '/favicon.ico',
 ];
 
+function safeCachePut(cacheName, request, response) {
+  if (!response || !response.ok || response.redirected || response.type === 'opaque') {
+    return;
+  }
+  caches
+    .open(cacheName)
+    .then((cache) => cache.put(request, response))
+    .catch(() => undefined);
+}
+
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_PRECACHE_URLS).catch(() => undefined);
-    })
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.allSettled(
+          PRECACHE_URLS.map((url) =>
+            cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined)
+          )
+        )
+      )
+      .catch(() => undefined)
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -24,114 +38,122 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((cacheNames) =>
+      .then((keys) =>
         Promise.all(
-          cacheNames
-            .filter((name) => name !== CACHE_NAME)
-            .map((name) => caches.delete(name))
+          keys
+            .filter((key) => key !== CACHE_NAME)
+            .map((oldKey) => caches.delete(oldKey).catch(() => undefined))
         )
       )
+      .catch(() => undefined)
       .then(() => self.clients.claim())
   );
 });
 
+function buildOfflineResponse() {
+  const html = `<!doctype html>
+<html lang="km">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>អាហារដ្ឋាន ចឹកមី</title>
+  <style>
+    body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+      background:#090b10; color:#f4f2ec; font-family:system-ui,-apple-system,sans-serif; padding:24px; text-align:center; }
+    .card { max-width:340px; width:100%; background:#12161f; border:1px solid rgba(240,192,74,0.28);
+      border-radius:18px; padding:24px; }
+    h1 { font-size:18px; margin:0 0 8px; color:#f8de8c; }
+    p { font-size:13px; color:#b5b0a2; margin:0 0 18px; line-height:1.6; }
+    button { width:100%; padding:11px 16px; border:none; border-radius:12px;
+      background:#eab308; color:#0b0e14; font-weight:700; font-size:14px; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>អាហារដ្ឋាន ចឹកមី</h1>
+    <p>មិនអាចភ្ជាប់អ៊ីនធឺណិតបានទេ។ សូមពិនិត្យការតភ្ជាប់អ៊ីនធឺណិត រួចចុចព្យាយាមម្ដងទៀត។</p>
+    <button onclick="location.reload()">ព្យាយាមម្ដងទៀត</button>
+  </div>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 503,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+}
+
 self.addEventListener('fetch', (event) => {
-  const request = event.request;
-  const url = new URL(request.url);
-
-  // Never cache non-GET requests, API endpoints, or Next.js HMR endpoints
+  const { request } = event;
   if (request.method !== 'GET') return;
-  if (!url.protocol.startsWith('http')) return;
-  if (url.pathname.startsWith('/api/')) return;
-  if (url.pathname.startsWith('/_next/webpack-hmr')) return;
 
-  const isSameOrigin = url.origin === self.location.origin;
-  const isGoogleFont =
-    url.hostname === 'fonts.googleapis.com' ||
-    url.hostname === 'fonts.gstatic.com';
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
 
-  if (!isSameOrigin && !isGoogleFont) return;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  // Navigation requests: network-first with cache fallback
+  // Never intercept API routes or cross-origin requests (keeps low-RAM devices fast & avoids CORS/SW failures)
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+    return;
+  }
+
+  // Navigation requests: always network-first, safe fallback to cached page or Khmer offline page
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response && response.status === 200) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          if (response && response.ok && !response.redirected) {
+            safeCachePut(CACHE_NAME, request, response.clone());
           }
           return response;
         })
         .catch(async () => {
-          const cached = await caches.match(request);
-          if (cached) return cached;
-          const fallback = await caches.match('/');
-          return (
-            fallback ||
-            new Response('Offline - អាហារដ្ឋាន ចឹកមី', {
-              status: 200,
-              headers: { 'Content-Type': 'text/html; charset=utf-8' },
-            })
-          );
+          const exact = await caches.match(request).catch(() => undefined);
+          if (exact) return exact;
+          const home = await caches.match('/').catch(() => undefined);
+          if (home) return home;
+          return buildOfflineResponse();
         })
     );
     return;
   }
 
-  // App JS/CSS bundles (especially unhashed Next.js dev chunks):
-  // ALWAYS network-first with cache fallback so HTML and webpack chunks
-  // never become mismatched (prevents webpack factory "call" TypeError).
-  const isCodeBundle =
-    isSameOrigin &&
-    (url.pathname.startsWith('/_next/static/chunks/') ||
-      url.pathname.startsWith('/_next/static/css/') ||
-      url.pathname.endsWith('.js') ||
-      url.pathname.endsWith('.css'));
-
-  if (isCodeBundle) {
+  // Static app icons and Next.js hashed assets: cache-first, always return a valid Response
+  if (
+    url.pathname.startsWith('/pwa-') ||
+    url.pathname.startsWith('/apple-touch-icon') ||
+    url.pathname === '/favicon.ico' ||
+    url.pathname === '/manifest.webmanifest'
+  ) {
     event.respondWith(
-      fetch(request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const copy = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return networkResponse;
-        })
-        .catch(async () => {
-          const cached = await caches.match(request);
-          if (cached) return cached;
-          return new Response('', { status: 503, statusText: 'Offline' });
-        })
-    );
-    return;
-  }
-
-  // Immutable assets (icons, fonts, manifest, Next.js font media): stale-while-revalidate
-  const isImmutableAsset =
-    isGoogleFont ||
-    url.pathname.startsWith('/_next/static/media/') ||
-    url.pathname === '/manifest.webmanifest' ||
-    url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.endsWith('.woff2');
-
-  if (isImmutableAsset) {
-    event.respondWith(
-      caches.match(request).then((cachedResponse) => {
-        const fetchPromise = fetch(request)
-          .then((networkResponse) => {
-            if (networkResponse && networkResponse.status === 200) {
-              const copy = networkResponse.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-            }
-            return networkResponse;
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request)
+          .then((response) => {
+            safeCachePut(CACHE_NAME, request, response.clone());
+            return response;
           })
-          .catch(() => cachedResponse);
-
-        return cachedResponse || fetchPromise;
+          .catch(() => Response.error());
       })
     );
+    return;
   }
+
+  // Everything else (including JS chunks): network-first so updates never break hydration
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response && response.ok && !response.redirected) {
+          safeCachePut(CACHE_NAME, request, response.clone());
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(request).catch(() => undefined);
+        return cached || Response.error();
+      })
+  );
 });

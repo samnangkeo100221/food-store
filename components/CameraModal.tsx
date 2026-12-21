@@ -2,7 +2,6 @@
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Camera, RefreshCw, X, Check, AlertCircle } from 'lucide-react';
-import { compressCanvasToWebP } from '@/lib/imageUtils';
 
 interface CameraModalProps {
   isOpen: boolean;
@@ -80,14 +79,13 @@ export default function CameraModal({ isOpen, onClose, onCapture }: CameraModalP
   const handleCapture = () => {
     if (!videoRef.current) return;
     const video = videoRef.current;
-    const dataUrl = compressCanvasToWebP(
-      video,
-      video.videoWidth || 640,
-      video.videoHeight || 480,
-      400,
-      0.75
-    );
-    if (dataUrl) {
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 640;
+    canvas.height = video.videoHeight || 480;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
       setCapturedPhoto(dataUrl);
     }
   };
@@ -125,17 +123,17 @@ export default function CameraModal({ isOpen, onClose, onCapture }: CameraModalP
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 dark:bg-black/80 backdrop-blur-sm p-2 sm:p-4">
-      <div className="relative w-full max-w-lg bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-700 rounded-2xl overflow-hidden shadow-2xl flex flex-col max-h-[95vh] my-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+      <div className="relative w-full max-w-lg bg-neutral-900 border border-neutral-700 rounded-2xl overflow-hidden shadow-2xl flex flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-5 py-3 sm:py-4 border-b border-stone-200 dark:border-neutral-800 bg-stone-50 dark:bg-neutral-900/90 shrink-0">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-neutral-800 bg-neutral-900/90">
           <div className="flex items-center gap-2">
-            <Camera className="w-5 h-5 text-amber-600 dark:text-amber-500" />
-            <h3 className="text-sm sm:text-base font-semibold text-stone-900 dark:text-neutral-100">ថតរូបមុខម្ហូប (Camera)</h3>
+            <Camera className="w-5 h-5 text-amber-500" />
+            <h3 className="text-base font-semibold text-neutral-100">ថតរូបមុខម្ហូប (Camera)</h3>
           </div>
           <button
             onClick={handleClose}
-            className="p-1.5 rounded-lg text-stone-500 dark:text-neutral-400 hover:text-stone-900 dark:hover:text-neutral-100 hover:bg-stone-200/70 dark:hover:bg-neutral-800 transition-colors"
+            className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 transition-colors"
             title="បិទ"
           >
             <X className="w-5 h-5" />
@@ -187,13 +185,13 @@ export default function CameraModal({ isOpen, onClose, onCapture }: CameraModalP
         </div>
 
         {/* Footer controls */}
-        <div className="p-4 bg-stone-50 dark:bg-neutral-900 border-t border-stone-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+        <div className="p-4 bg-neutral-900 border-t border-neutral-800 flex items-center justify-between gap-3">
           {capturedPhoto ? (
             <>
               <button
                 type="button"
                 onClick={handleRetake}
-                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-stone-300 dark:border-neutral-700 bg-white dark:bg-transparent text-stone-700 dark:text-neutral-300 hover:bg-stone-100 dark:hover:bg-neutral-800 text-sm font-medium transition-colors"
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-neutral-700 text-neutral-300 hover:bg-neutral-800 text-sm font-medium transition-colors"
               >
                 <RefreshCw className="w-4 h-4" />
                 ថតម្តងទៀត
@@ -213,7 +211,7 @@ export default function CameraModal({ isOpen, onClose, onCapture }: CameraModalP
                 type="button"
                 onClick={toggleCameraFacing}
                 disabled={!!errorMsg}
-                className="p-3 rounded-xl border border-stone-300 dark:border-neutral-800 bg-white dark:bg-transparent text-stone-600 dark:text-neutral-400 hover:text-stone-900 dark:hover:text-neutral-100 hover:bg-stone-100 dark:hover:bg-neutral-800 transition-colors disabled:opacity-40"
+                className="p-3 rounded-xl border border-neutral-800 text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 transition-colors disabled:opacity-40"
                 title="ប្តូរកាមេរ៉ាមុខ/ក្រោយ"
               >
                 <RefreshCw className="w-5 h-5" />
@@ -230,7 +228,7 @@ export default function CameraModal({ isOpen, onClose, onCapture }: CameraModalP
               <button
                 type="button"
                 onClick={handleClose}
-                className="px-4 py-3 rounded-xl border border-stone-300 dark:border-neutral-800 bg-white dark:bg-transparent text-stone-600 dark:text-neutral-400 hover:text-stone-900 dark:hover:text-neutral-200 hover:bg-stone-100 dark:hover:bg-neutral-800 text-sm transition-colors"
+                className="px-4 py-3 rounded-xl border border-neutral-800 text-neutral-400 hover:text-neutral-200 text-sm transition-colors"
               >
                 បោះបង់
               </button>

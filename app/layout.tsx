@@ -1,80 +1,72 @@
-import type {Metadata, Viewport} from 'next';
-import './globals.css'; // Global styles
+import type { Metadata, Viewport } from 'next';
+import { Kantumruy_Pro, JetBrains_Mono } from 'next/font/google';
+import PWARegister from '@/components/PWARegister';
 import OfflineIndicator from '@/components/OfflineIndicator';
-import { ThemeProvider } from '@/components/ThemeProvider';
+import './globals.css';
+
+const kantumruyPro = Kantumruy_Pro({
+  subsets: ['khmer', 'latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-kantumruy',
+  display: 'swap',
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-jetbrains-mono',
+  display: 'swap',
+});
 
 export const viewport: Viewport = {
-  themeColor: '#d97706',
+  themeColor: '#090b10',
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
-  viewportFit: 'cover',
 };
 
 export const metadata: Metadata = {
-  title: 'ប្រព័ន្ធលក់ និងគ្រប់គ្រងអាហារ - Food POS',
-  description: 'កម្មវិធីគ្រប់គ្រងមុខម្ហូប ការលក់បុងអាហារ និងរបាយការណ៍ចំណេញ-ខាត ដំណើរការដោយគ្មានអ៊ីនធឺណិត (Offline PWA)',
-  manifest: '/manifest.json',
+  title: 'អាហារដ្ឋាន ចឹកមី - Food POS',
+  description: 'ប្រព័ន្ធគ្រប់គ្រងការលក់តាមតុ មុខម្ហូប និងរបាយការណ៍ចំណេញ-ខាត អាហារដ្ឋាន ចឹកមី',
+  manifest: '/manifest.webmanifest',
+  applicationName: 'ចឹកមី POS',
   appleWebApp: {
     capable: true,
-    statusBarStyle: 'default',
+    statusBarStyle: 'black-translucent',
     title: 'ចឹកមី POS',
   },
   icons: {
     icon: [
-      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/favicon.ico', sizes: '48x48' },
       { url: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
     ],
-    apple: '/apple-touch-icon.png',
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
   },
   openGraph: {
-    title: 'ប្រព័ន្ធលក់ និងគ្រប់គ្រងអាហារ - Food POS',
-    description: 'កម្មវិធីគ្រប់គ្រងមុខម្ហូប ការលក់បុងអាហារ និងរបាយការណ៍ចំណេញ-ខាត',
+    title: 'អាហារដ្ឋាន ចឹកមី - Food POS',
+    description: 'ប្រព័ន្ធគ្រប់គ្រងការលក់តាមតុ មុខម្ហូប និងរបាយការណ៍ចំណេញ-ខាត អាហារដ្ឋាន ចឹកមី',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'ប្រព័ន្ធលក់ និងគ្រប់គ្រងអាហារ - Food POS',
-    description: 'កម្មវិធីគ្រប់គ្រងមុខម្ហូប ការលក់បុងអាហារ និងរបាយការណ៍ចំណេញ-ខាត',
+    title: 'អាហារដ្ឋាន ចឹកមី - Food POS',
+    description: 'ប្រព័ន្ធគ្រប់គ្រងការលក់តាមតុ មុខម្ហូប និងរបាយការណ៍ចំណេញ-ខាត អាហារដ្ឋាន ចឹកមី',
   },
 };
 
-const themeInitScript = `
-(function() {
-  try {
-    var saved = localStorage.getItem('chak_mey_pos_theme_v1');
-    var theme = (saved === 'light' || saved === 'dark') ? saved : 'dark';
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-      document.documentElement.style.colorScheme = 'dark';
-    } else {
-      document.documentElement.classList.remove('dark');
-      document.documentElement.style.colorScheme = 'light';
-    }
-  } catch (e) {
-    document.documentElement.classList.add('dark');
-  }
-})();
-`;
-
-export default function RootLayout({children}: {children: React.ReactNode}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="km" className="dark overflow-x-hidden" suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
-      </head>
-      <body
-        className="font-['Kantumruy_Pro',sans-serif] bg-stone-100 dark:bg-neutral-900 text-stone-900 dark:text-neutral-100 antialiased selection:bg-amber-500 selection:text-neutral-950 min-h-screen overflow-x-hidden transition-colors duration-200"
-        suppressHydrationWarning
-      >
-        <ThemeProvider>
-          {children}
-          <OfflineIndicator />
-        </ThemeProvider>
+    <html
+      lang="km"
+      className={`dark theme-midnight ${kantumruyPro.variable} ${jetbrainsMono.variable}`}
+      data-theme="dark"
+      suppressHydrationWarning
+    >
+      <body className="font-sans antialiased min-h-screen" suppressHydrationWarning>
+        <PWARegister />
+        {children}
+        <OfflineIndicator />
       </body>
     </html>
   );
 }
-
-

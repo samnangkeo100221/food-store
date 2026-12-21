@@ -1,1046 +1,1423 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  FoodItem,
-  OrderItem,
-  RestaurantTable,
-  SaleReceipt,
-  StoreSettings,
-  TableOrderSession,
-  ViewMode,
-} from '@/lib/types';
-import {
-  DEFAULT_STORE_SETTINGS,
-  INITIAL_FOOD_ITEMS,
-  generateId,
-} from '@/lib/data';
-import {
-  db,
-  getDeviceName,
-  getStoreSettings,
-  initializeDatabase,
-  saveStoreSettings,
-} from '@/lib/db';
-import {
-  enqueueSync,
-  startRealtimeSync,
-  subscribeToSyncUpdates,
-} from '@/lib/syncEngine';
-import { buildPopularityMap } from '@/lib/searchUtils';
+import React, { useState, useEffect, useSyncExternalStore, useMemo, useCallback, useRef } from 'react';
+import { ExpenseItem, FoodItem, OrderItem, SaleReceipt, ThemeMode, ViewMode } from '@/lib/types';
+import { THEME_STORAGE_KEY, applyThemeToDocument, getSavedThemeMode } from '@/lib/theme';
+import type {
+  AuthSession,
+  BranchId,
+  BranchOption,
+  BranchSummary,
+  OwnerBranchView,
+  PublicAccount,
+} from '@/lib/auth-types';
 import Navbar from '@/components/Navbar';
 import BottomNav from '@/components/BottomNav';
 import POSView from '@/components/POSView';
 import FoodManagementView from '@/components/FoodManagementView';
 import ReportsView from '@/components/ReportsView';
-import CalculatorView from '@/components/CalculatorView';
 import ReceiptModal from '@/components/ReceiptModal';
-import StoreSettingsModal from '@/components/StoreSettingsModal';
+import SettingsModal from '@/components/SettingsModal';
+import ConfirmDialog from '@/components/ConfirmDialog';
+import LoginScreen from '@/components/LoginScreen';
+import OwnerOverview from '@/components/OwnerOverview';
+import {
+  cloudAddTable,
+  cloudDeleteExpense,
+  cloudDeleteFood,
+  cloudDeleteTable,
+  cloudPushSnapshot,
+  cloudSaveExpense,
+  cloudSaveFood,
+  cloudSaveReceipt,
+  cloudSaveTableOrder,
+  cloudTransferOrder,
+  fetchAuthStatus,
+  fetchCloudState,
+  fetchOwnerOverview,
+  setClientAuthToken,
+  type CloudSyncStatus,
+} from '@/lib/pos-api';
+import {
+  clearOfflineQueue,
+  enqueueOfflineOp,
+  flushOfflineQueue,
+  getOfflineQueueCount,
+} from '@/lib/offline-queue';
+import OfflineIndicator from '@/components/OfflineIndicator';
+import { signOutOwnerGoogle } from '@/lib/firebase-client';
+import {
+  sanitizeExpense,
+  sanitizeFoodItem,
+  sanitizeOrderItems,
+  sanitizeReceipt,
+  sanitizeTableName,
+} from '@/lib/pos-validation';
+import { CheckCircle2, LayoutDashboard, Loader2, Power, Store } from 'lucide-react';
+
+interface BackupPayload {
+  tablesList: string[];
+  foodItems: FoodItem[];
+  ordersByTable: Record<string, OrderItem[]>;
+  salesReceipts: SaleReceipt[];
+  expenses?: ExpenseItem[];
+  exportedAt?: string;
+}
+
+type PendingAppAction =
+  | { type: 'close-app' }
+  | { type: 'push-mirror' }
+  | { type: 'pull-mirror' }
+  | { type: 'restore-backup'; backup: BackupPayload };
+
+function branchStorageKeys(branchId: BranchId) {
+  return {
+    tables: `chak_mey_pos_${branchId}_tables_v4`,
+    foods: `chak_mey_pos_${branchId}_foods_v4`,
+    orders: `chak_mey_pos_${branchId}_orders_v4`,
+    receipts: `chak_mey_pos_${branchId}_receipts_v4`,
+    expenses: `chak_mey_pos_${branchId}_expenses_v1`,
+  };
+}
+
+function loadBranchLocalData(branchId: BranchId): {
+  tablesList: string[];
+  foodItems: FoodItem[];
+  ordersByTable: Record<string, OrderItem[]>;
+  salesReceipts: SaleReceipt[];
+  expenses: ExpenseItem[];
+} {
+  if (typeof window === 'undefined') {
+    return { tablesList: [], foodItems: [], ordersByTable: {}, salesReceipts: [], expenses: [] };
+  }
+  const keys = branchStorageKeys(branchId);
+  let tablesList: string[] = [];
+  let foodItems: FoodItem[] = [];
+  let ordersByTable: Record<string, OrderItem[]> = {};
+  let salesReceipts: SaleReceipt[] = [];
+  let expenses: ExpenseItem[] = [];
+
+  try {
+    const raw = localStorage.getItem(keys.tables);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        tablesList = parsed.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
+      }
+    }
+  } catch {}
+  try {
+    const raw = localStorage.getItem(keys.foods);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) foodItems = parsed;
+    }
+  } catch {}
+  try {
+    const raw = localStorage.getItem(keys.orders);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        ordersByTable = parsed;
+      }
+    }
+  } catch {}
+  try {
+    const raw = localStorage.getItem(keys.receipts);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) salesReceipts = parsed;
+    }
+  } catch {}
+  try {
+    const raw = localStorage.getItem(keys.expenses);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) expenses = parsed;
+    }
+  } catch {}
+
+  return { tablesList, foodItems, ordersByTable, salesReceipts, expenses };
+}
+
+const emptySubscribe = () => () => {};
 
 export default function HomePage() {
-  const [isReady, setIsReady] = useState(false);
+  const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
+
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() =>
+    typeof window !== 'undefined' ? getSavedThemeMode() : 'dark'
+  );
+
+  // Auth state (Bearer token kept strictly in JS memory inside pos-api.ts)
+  const [authChecking, setAuthChecking] = useState(true);
+  const [ownerLinked, setOwnerLinked] = useState(false);
+  const [authPersistence, setAuthPersistence] = useState<'supabase' | 'memory'>('memory');
+  const [authSchemaMissing, setAuthSchemaMissing] = useState(false);
+  const [authPermissionDenied, setAuthPermissionDenied] = useState(false);
+  const [authKeyIssue, setAuthKeyIssue] = useState<'anon_key' | 'missing_grant' | null>(null);
+  const [branchOptions, setBranchOptions] = useState<BranchOption[]>([
+    { id: 'shop2', displayName: 'ហាងទី២' },
+    { id: 'shop3', displayName: 'ហាងទី៣' },
+  ]);
+  const [currentAccount, setCurrentAccount] = useState<PublicAccount | null>(null);
+  const [allAccounts, setAllAccounts] = useState<PublicAccount[]>([]);
+
+  // Owner multi-branch view switcher ('overview' | 'shop2' | 'shop3')
+  const [ownerView, setOwnerView] = useState<OwnerBranchView>('overview');
+  const [overviewBranches, setOverviewBranches] = useState<BranchSummary[]>([]);
+  const [isOverviewLoading, setIsOverviewLoading] = useState(false);
+
+  // Currently active shop branch for POS / Food / Reports (null only when owner is on overview)
+  const activeBranch: BranchId | null = useMemo(() => {
+    if (!currentAccount) return null;
+    if (currentAccount.role === 'branch') return currentAccount.branchId || 'shop2';
+    return ownerView === 'overview' ? null : ownerView;
+  }, [currentAccount, ownerView]);
+
+  const activeBranchLabel = useMemo(() => {
+    if (!activeBranch) return '';
+    const acc = allAccounts.find((a) => a.id === activeBranch);
+    return acc?.displayName || (activeBranch === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣');
+  }, [activeBranch, allAccounts]);
+
+  const shop2Account = allAccounts.find((a) => a.id === 'shop2');
+  const shop3Account = allAccounts.find((a) => a.id === 'shop3');
+
+  // Navigation & UI state
   const [currentView, setCurrentView] = useState<ViewMode>('pos');
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('checking');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+  const [pendingAppAction, setPendingAppAction] = useState<PendingAppAction | null>(null);
+  const [closedMessage, setClosedMessage] = useState<string | null>(null);
+  const cloudConfiguredRef = useRef(false);
+  const lastMutationAtRef = useRef(0);
 
+  // Branch-isolated POS state
+  const [tablesList, setTablesList] = useState<string[]>([]);
+  const [activeTable, setActiveTable] = useState<string>('');
   const [foodItems, setFoodItems] = useState<FoodItem[]>([]);
-  const [tables, setTables] = useState<RestaurantTable[]>([]);
-  const [ordersByTableId, setOrdersByTableId] = useState<Record<string, OrderItem[]>>({});
-  const [activeTableId, setActiveTableId] = useState<string>('table-1');
+  const [ordersByTable, setOrdersByTable] = useState<Record<string, OrderItem[]>>({});
   const [salesReceipts, setSalesReceipts] = useState<SaleReceipt[]>([]);
-  const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
+  const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [isFlushingQueue, setIsFlushingQueue] = useState<boolean>(false);
 
-  // Modals
+  // Receipt preview modal
   const [completedReceipt, setCompletedReceipt] = useState<SaleReceipt | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
-  const [isStoreSettingsOpen, setIsStoreSettingsOpen] = useState(false);
 
-  /**
-   * Read full normalized POS state from IndexedDB
-   */
-  const reloadAllFromIndexedDB = useCallback(async () => {
+  // Sync theme root classes on <html>
+  useEffect(() => {
+    applyThemeToDocument(themeMode);
     try {
-      const [allFoods, allTables, openSessions, allOrderItems, allReceipts, loadedSettings] =
-        await Promise.all([
-          db.foods.filter((f) => !f.deleted).toArray(),
-          db.restaurant_tables.filter((t) => !t.deleted).sortBy('sortOrder'),
-          db.active_orders.where('status').equals('open').toArray(),
-          db.order_items.filter((it) => !it.deleted).toArray(),
-          db.receipts.orderBy('timestamp').reverse().toArray(),
-          getStoreSettings(),
-        ]);
+      window.localStorage.setItem(THEME_STORAGE_KEY, themeMode);
+    } catch {}
+  }, [themeMode]);
 
-      // Sort foods newest-first while preserving stable order
-      allFoods.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-      // Map open sessions by id & tableId
-      const openSessionById = new Map<string, TableOrderSession>();
-      const openSessionByTableId = new Map<string, TableOrderSession>();
-      for (const s of openSessions) {
-        openSessionById.set(s.id, s);
-        const existing = openSessionByTableId.get(s.tableId);
-        if (!existing || s.updatedAt >= existing.updatedAt) {
-          openSessionByTableId.set(s.tableId, s);
+  // Initial auth setup check
+  useEffect(() => {
+    if (!isClient) return;
+    let cancelled = false;
+    fetchAuthStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setOwnerLinked(status.ownerLinked);
+        setAuthPersistence(status.persistence);
+        setAuthSchemaMissing(Boolean(status.schemaMissing));
+        setAuthPermissionDenied(Boolean(status.permissionDenied));
+        setAuthKeyIssue(status.keyIssue || null);
+        if (Array.isArray(status.branches) && status.branches.length > 0) {
+          setBranchOptions(status.branches);
         }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setOwnerLinked(false);
+          setAuthPersistence('memory');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isClient]);
+
+  // Hydrate isolated localStorage directly on login or branch switch (zero extra effect render)
+  const hydrateBranchLocal = useCallback((branchId: BranchId) => {
+    const local = loadBranchLocalData(branchId);
+    setTablesList(local.tablesList);
+    setActiveTable(local.tablesList[0] || '');
+    setFoodItems(local.foodItems);
+    setOrdersByTable(local.ordersByTable);
+    setSalesReceipts(local.salesReceipts);
+    setExpenses(local.expenses);
+    setPendingSyncCount(getOfflineQueueCount(branchId));
+    setCompletedReceipt(null);
+    setIsReceiptModalOpen(false);
+    setSyncFeedback(null);
+    setBackupFeedback(null);
+  }, []);
+
+  const handleSelectOwnerView = useCallback(
+    (nextView: OwnerBranchView) => {
+      setOwnerView(nextView);
+      if (nextView !== 'overview') {
+        hydrateBranchLocal(nextView);
+      }
+    },
+    [hydrateBranchLocal]
+  );
+
+  const applyCloudSnapshot = useCallback(
+    (
+      branchId: BranchId,
+      snapshot: Awaited<ReturnType<typeof fetchCloudState>>,
+      ignoreStaleCheck = false
+    ) => {
+      if (!snapshot.configured) {
+        cloudConfiguredRef.current = false;
+        setCloudStatus('local');
+        return;
       }
 
-      // Group active order_items by tableId based on each table's active open session
-      const grouped: Record<string, OrderItem[]> = {};
-      const reconciledTables: RestaurantTable[] = allTables.map((tbl) => {
-        const activeSession =
-          (tbl.activeOrderId && openSessionById.get(tbl.activeOrderId)) ||
-          openSessionByTableId.get(tbl.id) ||
-          null;
+      if (snapshot.status && snapshot.status !== 'connected') {
+        cloudConfiguredRef.current = false;
+        setCloudStatus(snapshot.status);
+        return;
+      }
 
-        const itemsForTable = activeSession
-          ? allOrderItems
-              .filter((it) => it.orderId === activeSession.id)
-              .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
-          : [];
+      cloudConfiguredRef.current = true;
+      setCloudStatus('connected');
 
-        grouped[tbl.id] = itemsForTable;
+      if (!ignoreStaleCheck && Date.now() - lastMutationAtRef.current < 2500) {
+        return;
+      }
+      // Protect unsynced offline changes from being overwritten before queue flushes
+      if (!ignoreStaleCheck && getOfflineQueueCount(branchId) > 0) {
+        return;
+      }
 
-        return {
-          ...tbl,
-          activeOrderId: activeSession ? activeSession.id : null,
-          status: itemsForTable.length > 0 ? 'occupied' : 'vacant',
-        };
+      const keys = branchStorageKeys(branchId);
+      if (Array.isArray(snapshot.tablesList)) {
+        setTablesList(snapshot.tablesList);
+        try {
+          localStorage.setItem(keys.tables, JSON.stringify(snapshot.tablesList));
+        } catch {}
+        setActiveTable((prev) =>
+          snapshot.tablesList!.includes(prev) ? prev : snapshot.tablesList![0] || ''
+        );
+      }
+      if (Array.isArray(snapshot.foodItems)) {
+        setFoodItems(snapshot.foodItems);
+        try {
+          localStorage.setItem(keys.foods, JSON.stringify(snapshot.foodItems));
+        } catch {}
+      }
+      if (snapshot.ordersByTable && typeof snapshot.ordersByTable === 'object') {
+        setOrdersByTable(snapshot.ordersByTable);
+        try {
+          localStorage.setItem(keys.orders, JSON.stringify(snapshot.ordersByTable));
+        } catch {}
+      }
+      if (Array.isArray(snapshot.salesReceipts)) {
+        setSalesReceipts(snapshot.salesReceipts);
+        try {
+          localStorage.setItem(keys.receipts, JSON.stringify(snapshot.salesReceipts));
+        } catch {}
+      }
+      if (Array.isArray(snapshot.expenses)) {
+        setExpenses(snapshot.expenses);
+        try {
+          localStorage.setItem(keys.expenses, JSON.stringify(snapshot.expenses));
+        } catch {}
+      }
+      setLastSyncedAt(snapshot.syncedAt || Date.now());
+    },
+    []
+  );
+
+  // Sync Owner Overview across both shops
+  const refreshOwnerOverview = useCallback(async () => {
+    if (!currentAccount || currentAccount.role !== 'owner') return;
+    setIsOverviewLoading(true);
+    try {
+      const res = await fetchOwnerOverview();
+      setOverviewBranches(res.branches);
+      setCloudStatus(res.status);
+      cloudConfiguredRef.current = res.configured && res.status === 'connected';
+      if (res.syncedAt) setLastSyncedAt(res.syncedAt);
+    } catch {
+      setCloudStatus('db_error');
+    } finally {
+      setIsOverviewLoading(false);
+    }
+  }, [currentAccount]);
+
+  useEffect(() => {
+    if (!isClient || !currentAccount || currentAccount.role !== 'owner' || ownerView !== 'overview') {
+      return;
+    }
+    let cancelled = false;
+    const loadOverview = async () => {
+      try {
+        const res = await fetchOwnerOverview();
+        if (cancelled) return;
+        setOverviewBranches(res.branches);
+        setCloudStatus(res.status);
+        cloudConfiguredRef.current = res.configured && res.status === 'connected';
+        if (res.syncedAt) setLastSyncedAt(res.syncedAt);
+      } catch {
+        if (!cancelled) setCloudStatus('db_error');
+      }
+    };
+    void loadOverview();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadOverview();
+      }
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [isClient, currentAccount, ownerView]);
+
+  const flushBranchQueue = useCallback(async (branchId: BranchId) => {
+    if (!cloudConfiguredRef.current && typeof navigator !== 'undefined' && !navigator.onLine) {
+      return;
+    }
+    const countBefore = getOfflineQueueCount(branchId);
+    if (countBefore === 0) return;
+
+    setIsFlushingQueue(true);
+    try {
+      const result = await flushOfflineQueue(branchId, {
+        addTable: cloudAddTable,
+        deleteTable: cloudDeleteTable,
+        saveFood: cloudSaveFood,
+        deleteFood: cloudDeleteFood,
+        saveOrder: cloudSaveTableOrder,
+        transferOrder: async (bId, src, dst) => (await cloudTransferOrder(bId, src, dst)) !== null,
+        saveReceipt: cloudSaveReceipt,
+        saveExpense: cloudSaveExpense,
+        deleteExpense: cloudDeleteExpense,
       });
-
-      setFoodItems(allFoods);
-      setTables(reconciledTables);
-      setOrdersByTableId(grouped);
-      setSalesReceipts(allReceipts);
-      setStoreSettings(loadedSettings);
-
-      setActiveTableId((prev) => {
-        if (reconciledTables.some((t) => t.id === prev)) return prev;
-        return reconciledTables[0]?.id || 'table-1';
-      });
-    } catch (err) {
-      console.warn('Failed to reload IndexedDB state:', err);
+      setPendingSyncCount(result.remaining);
+      if (result.synced > 0) {
+        setLastSyncedAt(Date.now());
+      }
+    } finally {
+      setIsFlushingQueue(false);
     }
   }, []);
 
-  // Initialize IndexedDB (with automatic localStorage migration) & start Supabase Realtime sync
+  // Branch cloud polling (6s) + auto-flush offline queue on online/focus/15s
   useEffect(() => {
-    let active = true;
-    let stopRealtime: (() => void) | null = null;
-    let unsubscribeUpdates: (() => void) | null = null;
+    if (!isClient || !currentAccount || !activeBranch) return;
+    let cancelled = false;
+    const branchId = activeBranch;
 
-    void (async () => {
-      await initializeDatabase();
-      if (!active) return;
-      await reloadAllFromIndexedDB();
-      if (!active) return;
-      setIsReady(true);
+    const pull = async (force = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      try {
+        if (getOfflineQueueCount(branchId) > 0) {
+          await flushBranchQueue(branchId);
+        }
+        const snapshot = await fetchCloudState(branchId);
+        if (!cancelled) applyCloudSnapshot(branchId, snapshot, force);
+      } catch {
+        if (!cancelled && cloudConfiguredRef.current === false) {
+          setCloudStatus('local');
+        }
+      }
+    };
 
-      unsubscribeUpdates = subscribeToSyncUpdates(() => {
-        void reloadAllFromIndexedDB();
-      });
-      stopRealtime = startRealtimeSync();
-    })();
+    void pull(true);
+
+    const intervalId = window.setInterval(() => {
+      if (cloudConfiguredRef.current || getOfflineQueueCount(branchId) > 0) {
+        void pull(false);
+      }
+    }, 6000);
+
+    const queueIntervalId = window.setInterval(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        getOfflineQueueCount(branchId) > 0
+      ) {
+        void flushBranchQueue(branchId);
+      }
+    }, 15000);
+
+    const handleFocus = () => {
+      if (getOfflineQueueCount(branchId) > 0) void flushBranchQueue(branchId);
+      if (cloudConfiguredRef.current) void pull(false);
+    };
+    const handleOnline = () => {
+      void flushBranchQueue(branchId).then(() => pull(true));
+    };
+
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
 
     return () => {
-      active = false;
-      if (unsubscribeUpdates) unsubscribeUpdates();
-      if (stopRealtime) stopRealtime();
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.clearInterval(queueIntervalId);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
     };
-  }, [reloadAllFromIndexedDB]);
+  }, [isClient, currentAccount, activeBranch, applyCloudSnapshot, flushBranchQueue]);
 
-  const activeTableName = useMemo(() => {
-    return tables.find((t) => t.id === activeTableId)?.name || tables[0]?.name || 'តុ ១';
-  }, [tables, activeTableId]);
+  const handleAuthenticated = (session: AuthSession) => {
+    setClientAuthToken(session.token);
+    setCurrentAccount(session.account);
+    setAllAccounts(session.accounts);
+    setAuthPersistence(session.persistence);
+    setOwnerLinked(true);
+    setCurrentView('pos');
+    const initialView: OwnerBranchView =
+      session.account.role === 'owner' ? 'overview' : session.account.branchId || 'shop2';
+    setOwnerView(initialView);
+    if (initialView !== 'overview') {
+      hydrateBranchLocal(initialView);
+    }
+  };
 
+  const handleLogout = () => {
+    void signOutOwnerGoogle();
+    setClientAuthToken(null);
+    setCurrentAccount(null);
+    setAllAccounts([]);
+    setOverviewBranches([]);
+    setTablesList([]);
+    setActiveTable('');
+    setFoodItems([]);
+    setOrdersByTable({});
+    setSalesReceipts([]);
+    setExpenses([]);
+    setPendingSyncCount(0);
+    setCompletedReceipt(null);
+    setIsReceiptModalOpen(false);
+    setIsSettingsOpen(false);
+    setSyncFeedback(null);
+    setBackupFeedback(null);
+    setPendingAppAction(null);
+    setClosedMessage(null);
+  };
+
+  const executePullMirror = async () => {
+    if (!activeBranch) {
+      await refreshOwnerOverview();
+      return;
+    }
+    setIsSyncing(true);
+    setSyncFeedback(null);
+    try {
+      const snapshot = await fetchCloudState(activeBranch);
+      applyCloudSnapshot(activeBranch, snapshot, true);
+      if (snapshot.configured && (!snapshot.status || snapshot.status === 'connected')) {
+        if (
+          Array.isArray(snapshot.tablesList) &&
+          !snapshot.tablesList.includes(activeTable)
+        ) {
+          setActiveTable(snapshot.tablesList[0] || '');
+        }
+        setSyncFeedback(
+          `បានទាញយក និងធ្វើសមកាលកម្ម Supabase → ${activeBranchLabel} រួចរាល់ (គ្មានស្ទួន)!`
+        );
+      } else {
+        setSyncFeedback(
+          !snapshot.configured
+            ? 'មិនទាន់ភ្ជាប់ Supabase Credentials នៅលើ Server ទេ'
+            : snapshot.status === 'schema_missing'
+            ? 'ភ្ជាប់ Supabase បានហើយ! សូមចម្លង SQL ថ្មីទៅ Run ក្នុង SQL Editor។'
+            : snapshot.status === 'auth_error'
+            ? 'កូនសោ SUPABASE_SERVICE_ROLE_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។'
+            : 'មានបញ្ហាក្នុងការទាក់ទង Supabase។ សូមសាកល្បងម្ដងទៀត។'
+        );
+      }
+    } catch {
+      setSyncFeedback('មិនអាចទាញទិន្នន័យពី Cloud បានទេ។ សូមពិនិត្យអ៊ីនធឺណិត។');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const executePushMirror = async (): Promise<{ ok: boolean; summary: string }> => {
+    if (!activeBranch) {
+      return { ok: true, summary: 'ទិន្នន័យត្រូវបានរក្សាទុករួចរាល់។' };
+    }
+    setIsSyncing(true);
+    setSyncFeedback(null);
+    try {
+      const res = await cloudPushSnapshot(
+        activeBranch,
+        {
+          tablesList,
+          foodItems,
+          ordersByTable,
+          salesReceipts,
+          expenses,
+        },
+        'mirror'
+      );
+      if (res.ok) {
+        clearOfflineQueue(activeBranch);
+        setPendingSyncCount(0);
+        setLastSyncedAt(res.syncedAt || Date.now());
+        const totalDeleted =
+          (res.deleted?.tables || 0) +
+          (res.deleted?.foods || 0) +
+          (res.deleted?.orders || 0) +
+          (res.deleted?.receipts || 0) +
+          (res.deleted?.expenses || 0);
+        const summary =
+          totalDeleted > 0
+            ? `បានរក្សាទុក ${activeBranchLabel} → Supabase រួចរាល់ (គ្មានស្ទួន, បានលុបចាស់ ${totalDeleted} ជួរ)!`
+            : `បានរក្សាទុក ${activeBranchLabel} → Supabase រួចរាល់ (គ្មានស្ទួន)!`;
+        setSyncFeedback(summary);
+        return { ok: true, summary };
+      }
+      const errMsg = res.error || 'បញ្ជូនទិន្នន័យទៅ Supabase មិនជោគជ័យទេ។';
+      setSyncFeedback(errMsg);
+      return { ok: false, summary: errMsg };
+    } catch {
+      const errMsg = 'មានបញ្ហាពេលភ្ជាប់ទៅ Supabase។';
+      setSyncFeedback(errMsg);
+      return { ok: false, summary: errMsg };
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleExportBackup = () => {
+    if (!activeBranch) {
+      setBackupFeedback('សូមចូលទៅហាងទី២ ឬហាងទី៣ ជាមុនសិន ដើម្បីទាញយក Backup របស់ហាងនោះ។');
+      return;
+    }
+    try {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(
+        now.getHours()
+      )}${pad(now.getMinutes())}`;
+      const payload = {
+        app: 'chak-mey-pos',
+        version: 2,
+        branchId: activeBranch,
+        branchName: activeBranchLabel,
+        exportedAt: now.toISOString(),
+        tablesList,
+        foodItems,
+        ordersByTable,
+        salesReceipts,
+        expenses,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `chak-mey-pos-${activeBranch}-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setBackupFeedback(`បានទាញយក Backup (${a.download}) រួចរាល់!`);
+    } catch {
+      setBackupFeedback('មិនអាចទាញយកឯកសារ Backup បានទេ។');
+    }
+  };
+
+  const handleImportBackupFile = async (file: File) => {
+    if (!activeBranch) {
+      setBackupFeedback('សូមចូលទៅហាងទី២ ឬហាងទី៣ ជាមុនសិន ដើម្បីស្ដារ Backup។');
+      return;
+    }
+    setBackupFeedback(null);
+    try {
+      const text = await file.text();
+      const raw = JSON.parse(text) as Record<string, unknown>;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        setBackupFeedback('ឯកសារ Backup មិនត្រឹមត្រូវទេ។');
+        return;
+      }
+      if (
+        typeof raw.branchId === 'string' &&
+        (raw.branchId === 'shop2' || raw.branchId === 'shop3') &&
+        raw.branchId !== activeBranch
+      ) {
+        setBackupFeedback(
+          `ឯកសារ Backup នេះជារបស់គណនី "${raw.branchId}" មិនអាចស្ដារចូល "${activeBranch}" បានទេ (ការពារច្រឡំទិន្នន័យ)។`
+        );
+        return;
+      }
+      if (!Array.isArray(raw.tablesList)) {
+        setBackupFeedback('ឯកសារ Backup មិនមានបញ្ជីតុត្រឹមត្រូវទេ។');
+        return;
+      }
+      const cleanTables = Array.from(
+        new Set(
+          raw.tablesList
+            .map((t) => sanitizeTableName(t))
+            .filter((t): t is string => t !== null)
+        )
+      );
+      const foodsRaw = (Array.isArray(raw.foodItems) ? raw.foodItems : [])
+        .map((f) => sanitizeFoodItem(f))
+        .filter((f): f is FoodItem => f !== null);
+      const uniqueFoods = Array.from(new Map(foodsRaw.map((f) => [f.id, f])).values());
+
+      const receiptsRaw = (Array.isArray(raw.salesReceipts) ? raw.salesReceipts : [])
+        .map((r) => sanitizeReceipt(r))
+        .filter((r): r is SaleReceipt => r !== null);
+      const uniqueReceipts = Array.from(new Map(receiptsRaw.map((r) => [r.id, r])).values());
+
+      const expensesRaw = (Array.isArray(raw.expenses) ? raw.expenses : [])
+        .map((ex) => sanitizeExpense(ex))
+        .filter((ex): ex is ExpenseItem => ex !== null);
+      const uniqueExpenses = Array.from(new Map(expensesRaw.map((ex) => [ex.id, ex])).values());
+
+      const cleanOrders: Record<string, OrderItem[]> = {};
+      if (raw.ordersByTable && typeof raw.ordersByTable === 'object' && !Array.isArray(raw.ordersByTable)) {
+        Object.entries(raw.ordersByTable as Record<string, unknown>).forEach(([tbl, items]) => {
+          const cleanName = sanitizeTableName(tbl);
+          if (cleanName) {
+            cleanOrders[cleanName] = sanitizeOrderItems(items);
+          }
+        });
+      }
+
+      setPendingAppAction({
+        type: 'restore-backup',
+        backup: {
+          tablesList: cleanTables,
+          foodItems: uniqueFoods,
+          ordersByTable: cleanOrders,
+          salesReceipts: uniqueReceipts,
+          expenses: uniqueExpenses,
+          exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : undefined,
+        },
+      });
+    } catch {
+      setBackupFeedback('មិនអាចអានឯកសារ Backup (.json) បានទេ។ សូមជ្រើសរើសឯកសារត្រឹមត្រូវ។');
+    }
+  };
+
+  const handleRestoreBackup = async (backup: BackupPayload, nowTs: number) => {
+    if (!activeBranch) return;
+    const keys = branchStorageKeys(activeBranch);
+    const restoredExpenses = backup.expenses || [];
+    saveTablesList(backup.tablesList);
+    handleUpdateFoodItems(backup.foodItems);
+    setOrdersByTable(backup.ordersByTable);
+    setSalesReceipts(backup.salesReceipts);
+    setExpenses(restoredExpenses);
+    try {
+      localStorage.setItem(keys.orders, JSON.stringify(backup.ordersByTable));
+      localStorage.setItem(keys.receipts, JSON.stringify(backup.salesReceipts));
+      localStorage.setItem(keys.expenses, JSON.stringify(restoredExpenses));
+    } catch {}
+    if (!backup.tablesList.includes(activeTable)) {
+      setActiveTable(backup.tablesList[0] || '');
+    }
+    lastMutationAtRef.current = nowTs;
+
+    if (cloudConfiguredRef.current) {
+      setIsSyncing(true);
+      try {
+        const res = await cloudPushSnapshot(
+          activeBranch,
+          {
+            tablesList: backup.tablesList,
+            foodItems: backup.foodItems,
+            ordersByTable: backup.ordersByTable,
+            salesReceipts: backup.salesReceipts,
+            expenses: restoredExpenses,
+          },
+          'mirror'
+        );
+        if (res.ok) {
+          setLastSyncedAt(res.syncedAt || nowTs);
+          setBackupFeedback(`បានស្ដារ Backup និងធ្វើសមកាលកម្មទៅ Supabase (${activeBranchLabel}) រួចរាល់!`);
+        } else {
+          setBackupFeedback('បានស្ដារ Backup ក្នុងឧបករណ៍រួចរាល់ (បញ្ជូនទៅ Supabase មិនជោគជ័យ)។');
+        }
+      } catch {
+        setBackupFeedback('បានស្ដារ Backup ក្នុងឧបករណ៍រួចរាល់ (គ្មានអ៊ីនធឺណិត)។');
+      } finally {
+        setIsSyncing(false);
+      }
+    } else {
+      setBackupFeedback('បានស្ដារ Backup ក្នុងឧបករណ៍រួចរាល់!');
+    }
+  };
+
+  const handleConfirmedAppAction = async (nowTs: number) => {
+    if (!pendingAppAction) return;
+    const action = pendingAppAction;
+    setPendingAppAction(null);
+
+    if (action.type === 'push-mirror') {
+      await executePushMirror();
+      return;
+    }
+    if (action.type === 'pull-mirror') {
+      await executePullMirror();
+      return;
+    }
+    if (action.type === 'restore-backup') {
+      await handleRestoreBackup(action.backup, nowTs);
+      return;
+    }
+    if (action.type === 'close-app') {
+      let msg = 'ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍រួចរាល់។ អ្នកអាចបិទកម្មវិធីបានដោយសុវត្ថិភាព។';
+      if (activeBranch) {
+        const keys = branchStorageKeys(activeBranch);
+        try {
+          localStorage.setItem(keys.tables, JSON.stringify(tablesList));
+          localStorage.setItem(keys.foods, JSON.stringify(foodItems));
+          localStorage.setItem(keys.orders, JSON.stringify(ordersByTable));
+          localStorage.setItem(keys.receipts, JSON.stringify(salesReceipts));
+        } catch {}
+
+        if (cloudConfiguredRef.current) {
+          const result = await executePushMirror();
+          msg = result.ok
+            ? `ទិន្នន័យ ${activeBranchLabel} ត្រូវបានរក្សាទុកទៅ Supabase (គ្មានស្ទួន, លុប/អាប់ដេតតាម ID) រួចរាល់! អ្នកអាចបិទកម្មវិធីបានដោយសុវត្ថិភាព។`
+            : 'មិនអាចភ្ជាប់ទៅ Supabase បានទេ ប៉ុន្តែទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍រួចរាល់។';
+        }
+      }
+      setIsSettingsOpen(false);
+      setClosedMessage(msg);
+      try {
+        window.close();
+      } catch {}
+    }
+  };
+
+  // Number of currently occupied tables
   const occupiedTableCount = useMemo(() => {
-    return tables.filter((t) => (ordersByTableId[t.id]?.length || 0) > 0).length;
-  }, [tables, ordersByTableId]);
+    return Object.values(ordersByTable).filter((items) => items && items.length > 0).length;
+  }, [ordersByTable]);
 
-  const popularityMap = useMemo(
-    () => buildPopularityMap(salesReceipts, ordersByTableId),
-    [salesReceipts, ordersByTableId]
-  );
+  // Persist branch-scoped tables list
+  const saveTablesList = (next: string[]) => {
+    setTablesList(next);
+    if (!activeBranch) return;
+    try {
+      localStorage.setItem(branchStorageKeys(activeBranch).tables, JSON.stringify(next));
+    } catch {}
+  };
 
-  // ============================================================================
-  // FOOD MANAGEMENT HANDLERS (IndexedDB + Offline-First Sync)
-  // ============================================================================
+  const handleAddTable = (tableName: string) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    if (!tablesList.includes(tableName)) {
+      const next = [...tablesList, tableName];
+      saveTablesList(next);
+      lastMutationAtRef.current = Date.now();
+      const sortOrder = next.length - 1;
+      if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+        void cloudAddTable(branchId, tableName, sortOrder).then((ok) => {
+          if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'add-table', name: tableName, sortOrder }));
+        });
+      } else {
+        setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'add-table', name: tableName, sortOrder }));
+      }
+    }
+  };
+
+  const handleDeleteTable = (tableName: string) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
+    const nextTables = tablesList.filter((t) => t !== tableName);
+    saveTablesList(nextTables);
+
+    setOrdersByTable((prev) => {
+      const next = { ...prev };
+      delete next[tableName];
+      try {
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    if (activeTable === tableName) {
+      setActiveTable(nextTables[0] || '');
+    }
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudDeleteTable(branchId, tableName).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-table', name: tableName }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-table', name: tableName }));
+    }
+  };
+
+  const handleUpdateFoodItems = (items: FoodItem[]) => {
+    setFoodItems(items);
+    if (!activeBranch) return;
+    try {
+      localStorage.setItem(branchStorageKeys(activeBranch).foods, JSON.stringify(items));
+    } catch {}
+  };
 
   const handleAddFood = (newItem: FoodItem) => {
-    const now = Date.now();
-    const record: FoodItem = {
-      ...newItem,
-      shortCode: newItem.shortCode?.trim() || '',
-      createdAt: newItem.createdAt || now,
-      updatedAt: now,
-      deleted: false,
-    };
-
-    setFoodItems((prev) => [record, ...prev]);
-
-    void (async () => {
-      await db.foods.put(record);
-      await enqueueSync('foods', record.id, 'upsert', record as unknown as Record<string, unknown>);
-    })();
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const updated = [newItem, ...foodItems];
+    handleUpdateFoodItems(updated);
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveFood(branchId, newItem).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item: newItem }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item: newItem }));
+    }
   };
 
   const handleUpdateFood = (updatedItem: FoodItem) => {
-    const record: FoodItem = {
-      ...updatedItem,
-      shortCode: updatedItem.shortCode?.trim() || '',
-      updatedAt: Date.now(),
-      deleted: false,
-    };
-
-    setFoodItems((prev) => prev.map((f) => (f.id === record.id ? record : f)));
-
-    void (async () => {
-      await db.foods.put(record);
-      await enqueueSync('foods', record.id, 'upsert', record as unknown as Record<string, unknown>);
-    })();
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const updated = foodItems.map((f) => (f.id === updatedItem.id ? updatedItem : f));
+    handleUpdateFoodItems(updated);
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveFood(branchId, updatedItem).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item: updatedItem }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item: updatedItem }));
+    }
   };
 
   const handleDeleteFood = (id: string) => {
-    const target = foodItems.find((f) => f.id === id);
-    const now = Date.now();
-
-    setFoodItems((prev) => prev.filter((f) => f.id !== id));
-
-    void (async () => {
-      if (target) {
-        const tombstone: FoodItem = { ...target, deleted: true, updatedAt: now };
-        await db.foods.put(tombstone);
-        await enqueueSync(
-          'foods',
-          id,
-          'upsert',
-          tombstone as unknown as Record<string, unknown>
-        );
-      } else {
-        await db.foods.delete(id);
-        await enqueueSync('foods', id, 'delete', { id });
-      }
-    })();
-  };
-
-  const handleResetDefaultFoods = () => {
-    if (
-      !confirm(
-        'តើលោកអ្នកពិតជាចង់កំណត់មុខម្ហូបដើមឡើងវិញមែនទេ? (មុខម្ហូបបន្ថែមដោយខ្លួនឯងនឹងត្រូវលុប)'
-      )
-    ) {
-      return;
-    }
-
-    const now = Date.now();
-    const defaults = INITIAL_FOOD_ITEMS.map((item) => ({
-      ...item,
-      updatedAt: now,
-      deleted: false,
-    }));
-
-    setFoodItems(defaults);
-
-    void (async () => {
-      const existing = await db.foods.toArray();
-      const defaultIds = new Set(defaults.map((d) => d.id));
-      for (const old of existing) {
-        if (!defaultIds.has(old.id) && !old.deleted) {
-          const tombstone: FoodItem = { ...old, deleted: true, updatedAt: now };
-          await db.foods.put(tombstone);
-          await enqueueSync(
-            'foods',
-            old.id,
-            'upsert',
-            tombstone as unknown as Record<string, unknown>
-          );
-        }
-      }
-      await db.foods.bulkPut(defaults);
-      for (const d of defaults) {
-        await enqueueSync('foods', d.id, 'upsert', d as unknown as Record<string, unknown>);
-      }
-    })();
-  };
-
-  // ============================================================================
-  // TABLE MANAGEMENT & TRANSFER HANDLERS (Table Sessions & Conflict-Safe)
-  // ============================================================================
-
-  const handleAddTable = (tableName: string) => {
-    const trimmed = tableName.trim();
-    if (!trimmed) return;
-
-    const now = Date.now();
-    const maxSort = tables.reduce((acc, t) => Math.max(acc, t.sortOrder || 0), 0);
-    const newTable: RestaurantTable = {
-      id: generateId('table'),
-      name: trimmed,
-      sortOrder: maxSort + 1,
-      status: 'vacant',
-      activeOrderId: null,
-      deleted: false,
-      updatedAt: now,
-    };
-
-    setTables((prev) => [...prev, newTable]);
-    setOrdersByTableId((prev) => ({ ...prev, [newTable.id]: [] }));
-    setActiveTableId(newTable.id);
-
-    void (async () => {
-      await db.restaurant_tables.put(newTable);
-      await enqueueSync(
-        'restaurant_tables',
-        newTable.id,
-        'upsert',
-        newTable as unknown as Record<string, unknown>
-      );
-    })();
-  };
-
-  const handleDeleteTable = (tableId: string) => {
-    if (tables.length <= 1) return;
-    const target = tables.find((t) => t.id === tableId);
-    if (!target) return;
-
-    const now = Date.now();
-    const remaining = tables.filter((t) => t.id !== tableId);
-    const nextActiveId =
-      activeTableId === tableId ? remaining[0]?.id || 'table-1' : activeTableId;
-
-    setTables(remaining);
-    setOrdersByTableId((prev) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
+    const updated = foodItems.filter((f) => f.id !== id);
+    handleUpdateFoodItems(updated);
+    setOrdersByTable((prev) => {
       const next = { ...prev };
-      delete next[tableId];
+      Object.keys(next).forEach((tbl) => {
+        next[tbl] = next[tbl].filter((it) => it.itemId !== id);
+      });
+      try {
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
       return next;
     });
-    setActiveTableId(nextActiveId);
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudDeleteFood(branchId, id).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-food', foodId: id }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-food', foodId: id }));
+    }
+  };
 
-    void (async () => {
-      // Soft-delete table
-      const tombstoneTable: RestaurantTable = {
-        ...target,
-        status: 'vacant',
-        activeOrderId: null,
-        deleted: true,
-        updatedAt: now,
+  const handleUpdateTableOrder = (table: string, newItems: OrderItem[]) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
+    setOrdersByTable((prev) => {
+      const next = { ...prev, [table]: newItems };
+      try {
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveTableOrder(branchId, table, newItems).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-order', tableName: table, items: newItems }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-order', tableName: table, items: newItems }));
+    }
+  };
+
+  const handleTransferTableOrder = (sourceTable: string, targetTable: string) => {
+    if (!activeBranch || sourceTable === targetTable) return;
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
+    const sourceItems = ordersByTable[sourceTable] || [];
+    if (sourceItems.length === 0) return;
+
+    setOrdersByTable((prev) => {
+      const targetItems = prev[targetTable] || [];
+      const merged: OrderItem[] = [...targetItems];
+
+      sourceItems.forEach((sItem) => {
+        const existingIdx = merged.findIndex(
+          (tItem) =>
+            tItem.itemId === sItem.itemId &&
+            (tItem.note || '') === (sItem.note || '') &&
+            tItem.sellingPrice === sItem.sellingPrice
+        );
+        if (existingIdx >= 0) {
+          merged[existingIdx] = {
+            ...merged[existingIdx],
+            quantity: merged[existingIdx].quantity + sItem.quantity,
+          };
+        } else {
+          merged.push({ ...sItem });
+        }
+      });
+
+      const next = {
+        ...prev,
+        [sourceTable]: [],
+        [targetTable]: merged,
       };
-      await db.restaurant_tables.put(tombstoneTable);
-      await enqueueSync(
-        'restaurant_tables',
-        target.id,
-        'upsert',
-        tombstoneTable as unknown as Record<string, unknown>
-      );
-
-      // Cancel open session & soft-delete its items if any
-      if (target.activeOrderId) {
-        const openOrder = await db.active_orders.get(target.activeOrderId);
-        if (openOrder) {
-          const cancelled: TableOrderSession = {
-            ...openOrder,
-            status: 'cancelled',
-            closedAt: now,
-            updatedAt: now,
-          };
-          await db.active_orders.put(cancelled);
-          await enqueueSync(
-            'orders',
-            cancelled.id,
-            'upsert',
-            cancelled as unknown as Record<string, unknown>
-          );
-        }
-
-        const items = await db.order_items
-          .where('orderId')
-          .equals(target.activeOrderId)
-          .toArray();
-        for (const it of items) {
-          if (!it.id) continue;
-          const delItem: OrderItem = { ...it, deleted: true, updatedAt: now };
-          await db.order_items.put(delItem);
-          await enqueueSync(
-            'order_items',
-            delItem.id!,
-            'upsert',
-            delItem as unknown as Record<string, unknown>
-          );
-        }
-      }
-    })();
-  };
-
-  const handleTransferTable = (fromTableId: string, toTableId: string) => {
-    if (fromTableId === toTableId) return;
-    const fromTable = tables.find((t) => t.id === fromTableId);
-    const toTable = tables.find((t) => t.id === toTableId);
-    if (!fromTable || !toTable) return;
-
-    const fromItems = ordersByTableId[fromTableId] || [];
-    if (fromItems.length === 0) return;
-
-    const toItems = ordersByTableId[toTableId] || [];
-    const now = Date.now();
-
-    const sourceOrderId = fromTable.activeOrderId || fromItems[0]?.orderId || generateId('ord');
-    const targetHasSession = Boolean(toTable.activeOrderId && toItems.length > 0);
-    const finalTargetOrderId = targetHasSession
-      ? (toTable.activeOrderId as string)
-      : sourceOrderId;
-
-    const movedItems: OrderItem[] = fromItems.map((it) => ({
-      ...it,
-      orderId: finalTargetOrderId,
-      tableId: toTable.id,
-      updatedAt: now,
-    }));
-
-    const updatedFromTable: RestaurantTable = {
-      ...fromTable,
-      status: 'vacant',
-      activeOrderId: null,
-      updatedAt: now,
-    };
-
-    const updatedToTable: RestaurantTable = {
-      ...toTable,
-      status: 'occupied',
-      activeOrderId: finalTargetOrderId,
-      updatedAt: now,
-    };
-
-    // Optimistic UI update (0ms)
-    setTables((prev) =>
-      prev.map((t) => {
-        if (t.id === fromTableId) return updatedFromTable;
-        if (t.id === toTableId) return updatedToTable;
-        return t;
-      })
-    );
-    setOrdersByTableId((prev) => ({
-      ...prev,
-      [fromTableId]: [],
-      [toTableId]: [...(prev[toTableId] || []), ...movedItems],
-    }));
-    setActiveTableId(toTableId);
-
-    // Persist to IndexedDB + Sync Queue
-    void (async () => {
-      if (targetHasSession) {
-        // Merging into existing destination order session -> cancel old source session
-        const oldSession = await db.active_orders.get(sourceOrderId);
-        if (oldSession) {
-          const cancelled: TableOrderSession = {
-            ...oldSession,
-            status: 'cancelled',
-            closedAt: now,
-            updatedAt: now,
-          };
-          await db.active_orders.put(cancelled);
-          await enqueueSync(
-            'orders',
-            cancelled.id,
-            'upsert',
-            cancelled as unknown as Record<string, unknown>
-          );
-        }
-      } else {
-        // Reassign source order session directly to destination table
-        const existingSession = await db.active_orders.get(sourceOrderId);
-        const movedSession: TableOrderSession = existingSession
-          ? {
-              ...existingSession,
-              tableId: toTable.id,
-              tableName: toTable.name,
-              status: 'open',
-              updatedAt: now,
-            }
-          : {
-              id: sourceOrderId,
-              tableId: toTable.id,
-              tableName: toTable.name,
-              status: 'open',
-              openedAt: now,
-              closedAt: null,
-              updatedAt: now,
-            };
-        await db.active_orders.put(movedSession);
-        await enqueueSync(
-          'orders',
-          movedSession.id,
-          'upsert',
-          movedSession as unknown as Record<string, unknown>
-        );
-      }
-
-      await db.order_items.bulkPut(movedItems);
-      for (const it of movedItems) {
-        if (!it.id) continue;
-        await enqueueSync(
-          'order_items',
-          it.id,
-          'upsert',
-          it as unknown as Record<string, unknown>
-        );
-      }
-
-      await db.restaurant_tables.bulkPut([updatedFromTable, updatedToTable]);
-      await enqueueSync(
-        'restaurant_tables',
-        updatedFromTable.id,
-        'upsert',
-        updatedFromTable as unknown as Record<string, unknown>
-      );
-      await enqueueSync(
-        'restaurant_tables',
-        updatedToTable.id,
-        'upsert',
-        updatedToTable as unknown as Record<string, unknown>
-      );
-    })();
-  };
-
-  // ============================================================================
-  // CONFLICT-SAFE ROW-LEVEL ORDER ITEM HANDLERS
-  // ============================================================================
-
-  const handleAddOrUpdateOrderItem = (
-    tableId: string,
-    itemInput: Omit<OrderItem, 'orderId' | 'tableId'> & { id?: string }
-  ) => {
-    const table = tables.find((t) => t.id === tableId);
-    if (!table) return;
-
-    const now = Date.now();
-    const existingItems = ordersByTableId[tableId] || [];
-
-    // Case A: Editing an existing order_item row
-    if (itemInput.id) {
-      const existingRow = existingItems.find((it) => it.id === itemInput.id);
-      if (existingRow) {
-        const updatedRow: OrderItem = {
-          ...existingRow,
-          ...itemInput,
-          id: existingRow.id,
-          orderId: existingRow.orderId || table.activeOrderId || generateId('ord'),
-          tableId,
-          status: itemInput.status ?? existingRow.status ?? 'new',
-          updatedAt: now,
-          deleted: false,
-        };
-
-        setOrdersByTableId((prev) => ({
-          ...prev,
-          [tableId]: (prev[tableId] || []).map((it) =>
-            it.id === updatedRow.id ? updatedRow : it
-          ),
-        }));
-
-        void (async () => {
-          await db.order_items.put(updatedRow);
-          await enqueueSync(
-            'order_items',
-            updatedRow.id!,
-            'upsert',
-            updatedRow as unknown as Record<string, unknown>
-          );
-        })();
-        return;
-      }
-    }
-
-    // Case B: Adding a new row (ensures an active TableOrderSession exists)
-    const needsNewSession = !table.activeOrderId;
-    const orderId = table.activeOrderId || generateId('ord');
-    const newRowId = generateId('oi');
-
-    const newRow: OrderItem = {
-      ...itemInput,
-      id: newRowId,
-      orderId,
-      tableId,
-      status: 'new',
-      deviceName: itemInput.deviceName || getDeviceName(),
-      createdAt: now,
-      updatedAt: now,
-      deleted: false,
-    };
-
-    const newSession: TableOrderSession | null = needsNewSession
-      ? {
-          id: orderId,
-          tableId: table.id,
-          tableName: table.name,
-          status: 'open',
-          openedAt: now,
-          closedAt: null,
-          updatedAt: now,
-        }
-      : null;
-
-    const updatedTable: RestaurantTable = {
-      ...table,
-      status: 'occupied',
-      activeOrderId: orderId,
-      updatedAt: now,
-    };
-
-    // Optimistic UI update (0ms)
-    setOrdersByTableId((prev) => ({
-      ...prev,
-      [tableId]: [...(prev[tableId] || []), newRow],
-    }));
-
-    if (needsNewSession || table.status !== 'occupied') {
-      setTables((prev) => prev.map((t) => (t.id === tableId ? updatedTable : t)));
-    }
-
-    // Background IndexedDB write + Sync Queue
-    void (async () => {
-      if (newSession) {
-        await db.active_orders.put(newSession);
-        await enqueueSync(
-          'orders',
-          newSession.id,
-          'upsert',
-          newSession as unknown as Record<string, unknown>
-        );
-      }
-
-      if (needsNewSession || table.status !== 'occupied') {
-        await db.restaurant_tables.put(updatedTable);
-        await enqueueSync(
-          'restaurant_tables',
-          updatedTable.id,
-          'upsert',
-          updatedTable as unknown as Record<string, unknown>
-        );
-      }
-
-      await db.order_items.put(newRow);
-      await enqueueSync(
-        'order_items',
-        newRowId,
-        'upsert',
-        newRow as unknown as Record<string, unknown>
-      );
-    })();
-  };
-
-  const handleUpdateOrderItemNote = (orderItemId: string, note: string | undefined) => {
-    const now = Date.now();
-    let mutatedItem: OrderItem | null = null;
-
-    setOrdersByTableId((prev) => {
-      const next: Record<string, OrderItem[]> = { ...prev };
-      for (const tblId of Object.keys(next)) {
-        const list = next[tblId];
-        const idx = list.findIndex((it) => it.id === orderItemId);
-        if (idx >= 0) {
-          const updated: OrderItem = { ...list[idx], note, updatedAt: now };
-          mutatedItem = updated;
-          next[tblId] = list.map((it, i) => (i === idx ? updated : it));
-          break;
-        }
-      }
+      try {
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
       return next;
     });
 
-    void (async () => {
-      const row = mutatedItem || (await db.order_items.get(orderItemId));
-      if (!row) return;
-      const updated: OrderItem = { ...row, note, updatedAt: now };
-      await db.order_items.put(updated);
-      await enqueueSync(
-        'order_items',
-        orderItemId,
-        'upsert',
-        updated as unknown as Record<string, unknown>
+    if (!tablesList.includes(targetTable)) {
+      saveTablesList([...tablesList, targetTable]);
+    }
+    setActiveTable(targetTable);
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudTransferOrder(branchId, sourceTable, targetTable).then((res) => {
+        if (res === null) {
+          setPendingSyncCount(
+            enqueueOfflineOp(branchId, { type: 'transfer-order', sourceTable, targetTable })
+          );
+        }
+      });
+    } else {
+      setPendingSyncCount(
+        enqueueOfflineOp(branchId, { type: 'transfer-order', sourceTable, targetTable })
       );
-    })();
+    }
   };
 
-  const handleToggleOrderItemServed = (orderItemId: string) => {
-    const now = Date.now();
-    let mutatedItem: OrderItem | null = null;
+  const handleCompleteSale = (receipt: SaleReceipt) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
+    const updatedReceipts = [receipt, ...salesReceipts];
+    setSalesReceipts(updatedReceipts);
+    try {
+      localStorage.setItem(keys.receipts, JSON.stringify(updatedReceipts));
+    } catch {}
 
-    setOrdersByTableId((prev) => {
-      const next: Record<string, OrderItem[]> = { ...prev };
-      for (const tblId of Object.keys(next)) {
-        const list = next[tblId];
-        const idx = list.findIndex((it) => it.id === orderItemId);
-        if (idx >= 0) {
-          const nextStatus = list[idx].status === 'served' ? 'new' : 'served';
-          const updated: OrderItem = { ...list[idx], status: nextStatus, updatedAt: now };
-          mutatedItem = updated;
-          next[tblId] = list.map((it, i) => (i === idx ? updated : it));
-          break;
-        }
-      }
+    setOrdersByTable((prev) => {
+      const next = { ...prev, [receipt.tableNo]: [] };
+      try {
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
       return next;
     });
 
-    void (async () => {
-      const row = mutatedItem || (await db.order_items.get(orderItemId));
-      if (!row) return;
-      const updated: OrderItem = mutatedItem || {
-        ...row,
-        status: row.status === 'served' ? 'new' : 'served',
-        updatedAt: now,
-      };
-      await db.order_items.put(updated);
-      await enqueueSync(
-        'order_items',
-        orderItemId,
-        'upsert',
-        updated as unknown as Record<string, unknown>
-      );
-    })();
-  };
-
-  const handleMarkAllTableItemsServed = (tableId: string) => {
-    const current = ordersByTableId[tableId] || [];
-    const unserved = current.filter((it) => it.status !== 'served');
-    if (unserved.length === 0) return;
-
-    const now = Date.now();
-    const updatedList = current.map((it) =>
-      it.status === 'served' ? it : { ...it, status: 'served' as const, updatedAt: now }
-    );
-
-    setOrdersByTableId((prev) => ({
-      ...prev,
-      [tableId]: updatedList,
-    }));
-
-    void (async () => {
-      const changed = updatedList.filter((it) => unserved.some((u) => u.id === it.id));
-      await db.order_items.bulkPut(changed);
-      for (const item of changed) {
-        if (!item.id) continue;
-        await enqueueSync(
-          'order_items',
-          item.id,
-          'upsert',
-          item as unknown as Record<string, unknown>
-        );
-      }
-    })();
-  };
-
-  const handleDeleteOrderItem = (tableId: string, orderItemId: string) => {
-    const now = Date.now();
-    const currentList = ordersByTableId[tableId] || [];
-    const targetItem = currentList.find((it) => it.id === orderItemId);
-    const remaining = currentList.filter((it) => it.id !== orderItemId);
-    const table = tables.find((t) => t.id === tableId);
-
-    setOrdersByTableId((prev) => ({
-      ...prev,
-      [tableId]: remaining,
-    }));
-
-    const shouldCloseSession = remaining.length === 0 && Boolean(table);
-    if (shouldCloseSession && table) {
-      setTables((prev) =>
-        prev.map((t) =>
-          t.id === tableId
-            ? { ...t, status: 'vacant', activeOrderId: null, updatedAt: now }
-            : t
-        )
-      );
-    }
-
-    void (async () => {
-      const row = targetItem || (await db.order_items.get(orderItemId));
-      if (row) {
-        const tombstone: OrderItem = { ...row, deleted: true, updatedAt: now };
-        await db.order_items.put(tombstone);
-        await enqueueSync(
-          'order_items',
-          orderItemId,
-          'upsert',
-          tombstone as unknown as Record<string, unknown>
-        );
-      }
-
-      if (shouldCloseSession && table) {
-        if (table.activeOrderId) {
-          const openOrder = await db.active_orders.get(table.activeOrderId);
-          if (openOrder) {
-            const cancelled: TableOrderSession = {
-              ...openOrder,
-              status: 'cancelled',
-              closedAt: now,
-              updatedAt: now,
-            };
-            await db.active_orders.put(cancelled);
-            await enqueueSync(
-              'orders',
-              cancelled.id,
-              'upsert',
-              cancelled as unknown as Record<string, unknown>
-            );
-          }
-        }
-
-        const vacantTable: RestaurantTable = {
-          ...table,
-          status: 'vacant',
-          activeOrderId: null,
-          updatedAt: now,
-        };
-        await db.restaurant_tables.put(vacantTable);
-        await enqueueSync(
-          'restaurant_tables',
-          vacantTable.id,
-          'upsert',
-          vacantTable as unknown as Record<string, unknown>
-        );
-      }
-    })();
-  };
-
-  const handleClearTableOrder = (tableId: string) => {
-    const now = Date.now();
-    const currentList = ordersByTableId[tableId] || [];
-    const table = tables.find((t) => t.id === tableId);
-    if (!table) return;
-
-    setOrdersByTableId((prev) => ({
-      ...prev,
-      [tableId]: [],
-    }));
-    setTables((prev) =>
-      prev.map((t) =>
-        t.id === tableId
-          ? { ...t, status: 'vacant', activeOrderId: null, updatedAt: now }
-          : t
-      )
-    );
-
-    void (async () => {
-      for (const it of currentList) {
-        if (!it.id) continue;
-        const tombstone: OrderItem = { ...it, deleted: true, updatedAt: now };
-        await db.order_items.put(tombstone);
-        await enqueueSync(
-          'order_items',
-          it.id,
-          'upsert',
-          tombstone as unknown as Record<string, unknown>
-        );
-      }
-
-      if (table.activeOrderId) {
-        const openOrder = await db.active_orders.get(table.activeOrderId);
-        if (openOrder) {
-          const cancelled: TableOrderSession = {
-            ...openOrder,
-            status: 'cancelled',
-            closedAt: now,
-            updatedAt: now,
-          };
-          await db.active_orders.put(cancelled);
-          await enqueueSync(
-            'orders',
-            cancelled.id,
-            'upsert',
-            cancelled as unknown as Record<string, unknown>
-          );
-        }
-      }
-
-      const vacantTable: RestaurantTable = {
-        ...table,
-        status: 'vacant',
-        activeOrderId: null,
-        updatedAt: now,
-      };
-      await db.restaurant_tables.put(vacantTable);
-      await enqueueSync(
-        'restaurant_tables',
-        vacantTable.id,
-        'upsert',
-        vacantTable as unknown as Record<string, unknown>
-      );
-    })();
-  };
-
-  // ============================================================================
-  // CHECKOUT / COMPLETE SALE (Closes Session & Returns Table to Vacant Green)
-  // ============================================================================
-
-  const handleCompleteSale = (
-    tableId: string,
-    receipt: SaleReceipt,
-    showModal: boolean = true
-  ) => {
-    const now = Date.now();
-    const table = tables.find((t) => t.id === tableId);
-
-    // 1. Optimistic UI updates (0ms)
-    setSalesReceipts((prev) => [receipt, ...prev]);
-    setOrdersByTableId((prev) => ({
-      ...prev,
-      [tableId]: [],
-    }));
-    if (table) {
-      setTables((prev) =>
-        prev.map((t) =>
-          t.id === tableId
-            ? { ...t, status: 'vacant', activeOrderId: null, updatedAt: now }
-            : t
-        )
-      );
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveReceipt(branchId, receipt).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-receipt', receipt }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-receipt', receipt }));
     }
 
     setCompletedReceipt(receipt);
-    if (showModal) {
-      setIsReceiptModalOpen(true);
+    setIsReceiptModalOpen(true);
+  };
+
+  const handleAddExpense = (expense: ExpenseItem) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const next = [expense, ...expenses];
+    setExpenses(next);
+    try {
+      localStorage.setItem(branchStorageKeys(branchId).expenses, JSON.stringify(next));
+    } catch {}
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveExpense(branchId, expense).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-expense', expense }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-expense', expense }));
     }
-
-    // 2. Persist to IndexedDB + Background Sync
-    void (async () => {
-      await db.receipts.put(receipt);
-      await enqueueSync(
-        'receipts',
-        receipt.id,
-        'upsert',
-        receipt as unknown as Record<string, unknown>
-      );
-
-      if (table?.activeOrderId) {
-        const openOrder = await db.active_orders.get(table.activeOrderId);
-        if (openOrder) {
-          const paidSession: TableOrderSession = {
-            ...openOrder,
-            status: 'paid',
-            closedAt: now,
-            updatedAt: now,
-          };
-          await db.active_orders.put(paidSession);
-          await enqueueSync(
-            'orders',
-            paidSession.id,
-            'upsert',
-            paidSession as unknown as Record<string, unknown>
-          );
-        }
-      }
-
-      if (table) {
-        const vacantTable: RestaurantTable = {
-          ...table,
-          status: 'vacant',
-          activeOrderId: null,
-          updatedAt: now,
-        };
-        await db.restaurant_tables.put(vacantTable);
-        await enqueueSync(
-          'restaurant_tables',
-          vacantTable.id,
-          'upsert',
-          vacantTable as unknown as Record<string, unknown>
-        );
-      }
-    })();
   };
 
-  // ============================================================================
-  // STORE SETTINGS & JSON BACKUP RESTORE HANDLERS
-  // ============================================================================
-
-  const handleSaveStoreSettings = async (nextSettings: StoreSettings) => {
-    await saveStoreSettings(nextSettings);
-    setStoreSettings(nextSettings);
+  const handleDeleteExpense = (id: string) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const next = expenses.filter((ex) => ex.id !== id);
+    setExpenses(next);
+    try {
+      localStorage.setItem(branchStorageKeys(branchId).expenses, JSON.stringify(next));
+    } catch {}
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudDeleteExpense(branchId, id).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-expense', expenseId: id }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-expense', expenseId: id }));
+    }
   };
 
-  const handleDataRestored = async () => {
-    await reloadAllFromIndexedDB();
-  };
-
-  if (!isReady) {
+  // Loading state before checking auth status
+  if (!isClient || authChecking) {
     return (
-      <div className="min-h-screen bg-stone-100 dark:bg-neutral-900 flex items-center justify-center text-stone-500 dark:text-neutral-400 text-sm font-['Kantumruy_Pro',sans-serif]">
-        កំពុងដំណើរការកម្មវិធី អាហារដ្ឋាន ចឹកមី...
+      <div className="min-h-screen flex items-center justify-center font-['Kantumruy_Pro',sans-serif]">
+        <div
+          className="flex flex-col items-center gap-3 p-6 rounded-2xl border theme-card"
+          style={{
+            backgroundColor: 'var(--t-surface-card)',
+            borderColor: 'var(--t-border-card)',
+          }}
+        >
+          <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--t-accent)' }} />
+          <p className="text-xs font-semibold" style={{ color: 'var(--t-text-muted)' }}>
+            កំពុងផ្ទុក អាហារដ្ឋាន ចឹកមី...
+          </p>
+        </div>
       </div>
     );
   }
 
+  // Unauthenticated gate: Owner Gmail Sign-In & Branch username/password login (no setup screen)
+  if (!currentAccount) {
+    return (
+      <LoginScreen
+        ownerLinked={ownerLinked}
+        persistence={authPersistence}
+        branches={branchOptions}
+        schemaMissing={authSchemaMissing}
+        permissionDenied={authPermissionDenied}
+        keyIssue={authKeyIssue}
+        themeMode={themeMode}
+        onChangeTheme={setThemeMode}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-stone-100 dark:bg-neutral-900 text-stone-900 dark:text-neutral-100 flex flex-col font-['Kantumruy_Pro',sans-serif] transition-colors duration-200">
+    <div className="min-h-screen flex flex-col font-['Kantumruy_Pro',sans-serif]">
       {/* Top Header */}
       <Navbar
         currentView={currentView}
-        activeTable={activeTableName}
-        storeSettings={storeSettings}
-        onOpenStoreSettings={() => setIsStoreSettingsOpen(true)}
+        activeTable={activeTable}
+        themeMode={themeMode}
+        onChangeTheme={setThemeMode}
+        onOpenSettings={() => setIsSettingsOpen(true)}
+        onRequestCloseApp={() => setPendingAppAction({ type: 'close-app' })}
+        accountName={currentAccount.username}
+        accountRole={currentAccount.role}
+        activeShopName={
+          currentAccount.role === 'owner'
+            ? ownerView === 'overview'
+              ? `${currentAccount.displayName} (មើលទាំង ២ ហាង)`
+              : `${currentAccount.displayName} · ${activeBranchLabel}`
+            : currentAccount.displayName
+        }
+        onLogout={handleLogout}
       />
 
-      {/* Main View Area (with padding-bottom for BottomNav + safe area) */}
-      <main className="flex-1 pb-28 sm:pb-24">
-        {currentView === 'pos' && (
-          <POSView
-            foodItems={foodItems}
-            tables={tables}
-            ordersByTableId={ordersByTableId}
-            activeTableId={activeTableId}
-            storeSettings={storeSettings}
-            popularityMap={popularityMap}
-            onSelectTable={setActiveTableId}
-            onAddTable={handleAddTable}
-            onDeleteTable={handleDeleteTable}
-            onTransferTable={handleTransferTable}
-            onAddOrUpdateOrderItem={handleAddOrUpdateOrderItem}
-            onUpdateOrderItemNote={handleUpdateOrderItemNote}
-            onToggleOrderItemServed={handleToggleOrderItemServed}
-            onMarkAllTableItemsServed={handleMarkAllTableItemsServed}
-            onDeleteOrderItem={handleDeleteOrderItem}
-            onClearTableOrder={handleClearTableOrder}
-            onCompleteSale={handleCompleteSale}
-            onOpenStoreSettings={() => setIsStoreSettingsOpen(true)}
-          />
-        )}
+      {/* Owner-Only Branch Switcher (Hidden completely from Shop 2 and Shop 3!) */}
+      {currentAccount.role === 'owner' && (
+        <div
+          className="no-print border-b px-3 sm:px-6 py-2"
+          style={{
+            backgroundColor: 'var(--t-surface-nested)',
+            borderColor: 'var(--t-border)',
+          }}
+        >
+          <div className="max-w-7xl mx-auto flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
+            <button
+              type="button"
+              onClick={() => handleSelectOwnerView('overview')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border ${
+                ownerView === 'overview' ? 'theme-cta border-transparent' : ''
+              }`}
+              style={
+                ownerView === 'overview'
+                  ? undefined
+                  : {
+                      backgroundColor: 'var(--t-surface-card)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-secondary)',
+                    }
+              }
+            >
+              <LayoutDashboard className="w-3.5 h-3.5" />
+              <span>សរុបម្ចាស់ (២ ហាង)</span>
+            </button>
 
-        {currentView === 'food' && (
-          <FoodManagementView
-            foodItems={foodItems}
-            onAddFood={handleAddFood}
-            onUpdateFood={handleUpdateFood}
-            onDeleteFood={handleDeleteFood}
-            onResetDefaultFoods={handleResetDefaultFoods}
-          />
-        )}
+            <button
+              type="button"
+              onClick={() => handleSelectOwnerView('shop2')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border ${
+                ownerView === 'shop2' ? 'theme-cta border-transparent' : ''
+              }`}
+              style={
+                ownerView === 'shop2'
+                  ? undefined
+                  : {
+                      backgroundColor: 'var(--t-surface-card)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-secondary)',
+                    }
+              }
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>{shop2Account?.displayName || 'ហាងទី២'}</span>
+            </button>
 
-        {currentView === 'reports' && <ReportsView salesReceipts={salesReceipts} />}
-        {currentView === 'calculator' && <CalculatorView />}
+            <button
+              type="button"
+              onClick={() => handleSelectOwnerView('shop3')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border ${
+                ownerView === 'shop3' ? 'theme-cta border-transparent' : ''
+              }`}
+              style={
+                ownerView === 'shop3'
+                  ? undefined
+                  : {
+                      backgroundColor: 'var(--t-surface-card)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-secondary)',
+                    }
+              }
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>{shop3Account?.displayName || 'ហាងទី៣'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main View Area */}
+      <main className="flex-1 pb-24">
+        {currentAccount.role === 'owner' && ownerView === 'overview' ? (
+          <OwnerOverview
+            branches={overviewBranches}
+            cloudStatus={cloudStatus}
+            isLoading={isOverviewLoading}
+            onRefresh={() => void refreshOwnerOverview()}
+            onEnterBranch={(branchId) => {
+              handleSelectOwnerView(branchId);
+              setCurrentView('pos');
+            }}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+          />
+        ) : (
+          <>
+            {currentView === 'pos' && (
+              <POSView
+                foodItems={foodItems}
+                ordersByTable={ordersByTable}
+                tablesList={tablesList}
+                activeTable={activeTable}
+                onSelectTable={setActiveTable}
+                onAddTable={handleAddTable}
+                onDeleteTable={handleDeleteTable}
+                onUpdateTableOrder={handleUpdateTableOrder}
+                onTransferTableOrder={handleTransferTableOrder}
+                onCompleteSale={handleCompleteSale}
+              />
+            )}
+
+            {currentView === 'food' && (
+              <FoodManagementView
+                foodItems={foodItems}
+                onAddFood={handleAddFood}
+                onUpdateFood={handleUpdateFood}
+                onDeleteFood={handleDeleteFood}
+              />
+            )}
+
+            {currentView === 'reports' && (
+              <ReportsView
+                salesReceipts={salesReceipts}
+                expenses={expenses}
+                onAddExpense={handleAddExpense}
+                onDeleteExpense={handleDeleteExpense}
+                branchLabel={activeBranchLabel || activeBranch || 'chak-mey'}
+                themeMode={themeMode}
+              />
+            )}
+          </>
+        )}
       </main>
 
-      {/* Bottom Navigation Bar */}
-      <BottomNav
-        currentView={currentView}
-        onViewChange={(v) => {
-          setCurrentView(v);
+      {/* Bottom Navigation Bar (shown when inside a shop) */}
+      {activeBranch && (
+        <BottomNav
+          currentView={currentView}
+          onViewChange={(v) => setCurrentView(v)}
+          occupiedTableCount={occupiedTableCount}
+        />
+      )}
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        themeMode={themeMode}
+        onChangeTheme={setThemeMode}
+        cloudStatus={cloudStatus}
+        isSyncing={isSyncing}
+        lastSyncedAt={lastSyncedAt}
+        onSyncPull={activeBranch ? () => setPendingAppAction({ type: 'pull-mirror' }) : () => void refreshOwnerOverview()}
+        onSyncPush={activeBranch ? () => setPendingAppAction({ type: 'push-mirror' }) : undefined}
+        onExportBackup={activeBranch ? handleExportBackup : undefined}
+        onImportBackupFile={activeBranch ? handleImportBackupFile : undefined}
+        backupFeedback={backupFeedback}
+        syncFeedback={syncFeedback}
+        currentAccount={currentAccount}
+        accounts={allAccounts}
+        onAccountsUpdated={(nextCurr, nextAll) => {
+          setCurrentAccount(nextCurr);
+          setAllAccounts(nextAll);
+          const updatedBranches: BranchOption[] = (['shop2', 'shop3'] as const).map((branchId) => {
+            const found = nextAll.find((a) => a.id === branchId);
+            return {
+              id: branchId,
+              displayName: found?.displayName || (branchId === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣'),
+            };
+          });
+          setBranchOptions(updatedBranches);
         }}
-        occupiedTableCount={occupiedTableCount}
+        onLogout={handleLogout}
+        activeBranchLabel={activeBranchLabel || currentAccount.displayName}
+        activeBranchId={activeBranch}
+        pendingSyncCount={pendingSyncCount}
+        isFlushingQueue={isFlushingQueue}
+        onRetryQueue={activeBranch ? () => void flushBranchQueue(activeBranch) : undefined}
       />
+
+      {/* Offline / Pending Sync Queue Indicator (shown when activeBranch has queued ops) */}
+      {activeBranch && pendingSyncCount > 0 && (
+        <OfflineIndicator
+          pendingCount={pendingSyncCount}
+          isFlushing={isFlushingQueue}
+          onRetrySync={() => void flushBranchQueue(activeBranch)}
+        />
+      )}
 
       {/* Checkout Receipt Modal */}
       <ReceiptModal
         receipt={completedReceipt}
-        storeSettings={storeSettings}
         isOpen={isReceiptModalOpen}
         onClose={() => setIsReceiptModalOpen(false)}
       />
 
-      {/* Store Settings, KHQR & Backup/Restore Modal */}
-      <StoreSettingsModal
-        key={isStoreSettingsOpen ? `open-${storeSettings.updatedAt}` : 'closed'}
-        isOpen={isStoreSettingsOpen}
-        storeSettings={storeSettings}
-        onClose={() => setIsStoreSettingsOpen(false)}
-        onSaveSettings={handleSaveStoreSettings}
-        onDataRestored={handleDataRestored}
+      {/* Close App / Sync Mirror / Backup Restore Confirm Dialog */}
+      <ConfirmDialog
+        isOpen={Boolean(pendingAppAction)}
+        title={
+          pendingAppAction?.type === 'close-app'
+            ? 'បញ្ជាក់ការបិទកម្មវិធី'
+            : pendingAppAction?.type === 'push-mirror'
+            ? `បញ្ជាក់ Local → Supabase (${activeBranchLabel})`
+            : pendingAppAction?.type === 'pull-mirror'
+            ? `បញ្ជាក់ Supabase → Local (${activeBranchLabel})`
+            : `បញ្ជាក់ការស្ដារ Backup (${activeBranchLabel})`
+        }
+        message={
+          pendingAppAction?.type === 'close-app'
+            ? `តើលោកអ្នកពិតជាចង់បិទកម្មវិធី ហើយរក្សាទុកទិន្នន័យចុងក្រោយរបស់ "${activeBranchLabel || currentAccount.displayName}" ទៅ Supabase មែនទេ?`
+            : pendingAppAction?.type === 'push-mirror'
+            ? `តើលោកអ្នកចង់រក្សាទុកទិន្នន័យ Local របស់ "${activeBranchLabel}" ទៅ Supabase មែនទេ?`
+            : pendingAppAction?.type === 'pull-mirror'
+            ? `តើលោកអ្នកចង់ទាញយកទិន្នន័យពី Supabase មកជំនួសទិន្នន័យ Local របស់ "${activeBranchLabel}" មែនទេ?`
+            : pendingAppAction?.type === 'restore-backup'
+            ? `រកឃើញ៖ តុ ${pendingAppAction.backup.tablesList.length}, មុខម្ហូប ${pendingAppAction.backup.foodItems.length}, វិក្កយបត្រ ${pendingAppAction.backup.salesReceipts.length}។ តើលោកអ្នកចង់ស្ដារទិន្នន័យនេះចូល "${activeBranchLabel}" មែនទេ?`
+            : ''
+        }
+        warningText={
+          pendingAppAction?.type === 'close-app' || pendingAppAction?.type === 'push-mirror'
+            ? 'មិនស្ទួនទិន្នន័យ៖ ID ដូចគ្នានឹងត្រូវអាប់ដេត ហើយទិន្នន័យដែលបានលុបនៅ Local នឹងត្រូវលុបចេញពី Supabase ដូចគ្នា (មិនប៉ះពាល់ហាងផ្សេង)។'
+            : pendingAppAction?.type === 'pull-mirror'
+            ? 'មិនស្ទួនទិន្នន័យ៖ ទិន្នន័យក្នុង Local របស់ហាងនេះនឹងត្រូវអាប់ដេត និងលុបឲ្យដូច Supabase ទាំងស្រុង។'
+            : 'ទិន្នន័យបច្ចុប្បន្នរបស់ហាងនេះ (និង Supabase បើបានភ្ជាប់) នឹងត្រូវជំនួសដោយឯកសារ Backup នេះ។'
+        }
+        confirmLabel={
+          pendingAppAction?.type === 'close-app'
+            ? 'រក្សាទុក & បិទកម្មវិធី'
+            : pendingAppAction?.type === 'push-mirror'
+            ? 'យល់ព្រម រក្សាទុកទៅ Cloud'
+            : pendingAppAction?.type === 'pull-mirror'
+            ? 'យល់ព្រម ទាញយកមក Local'
+            : 'យល់ព្រម ស្ដារទិន្នន័យ'
+        }
+        cancelLabel="បោះបង់"
+        variant={pendingAppAction?.type === 'close-app' ? 'danger' : 'warning'}
+        onConfirm={() => void handleConfirmedAppAction(Date.now())}
+        onCancel={() => setPendingAppAction(null)}
       />
+
+      {/* Safe Exit Saved Overlay */}
+      {closedMessage && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 backdrop-blur-md"
+          style={{ backgroundColor: 'var(--t-modal-backdrop)' }}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border p-6 shadow-2xl text-center space-y-4 theme-card"
+            style={{
+              backgroundColor: 'var(--t-surface-card)',
+              borderColor: 'var(--t-border-card)',
+            }}
+          >
+            <div
+              className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center border"
+              style={{
+                backgroundColor: 'var(--t-emerald-soft)',
+                borderColor: 'var(--t-emerald-border)',
+                color: 'var(--t-emerald-text)',
+              }}
+            >
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold" style={{ color: 'var(--t-text-primary)' }}>
+                បានរក្សាទុករួចរាល់!
+              </h3>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--t-text-muted)' }}>
+                {closedMessage}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setClosedMessage(null)}
+              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold theme-cta"
+            >
+              <Power className="w-3.5 h-3.5" />
+              <span>បើកកម្មវិធីបន្ត</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

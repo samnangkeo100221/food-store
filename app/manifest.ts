@@ -5,14 +5,14 @@ export default function manifest(): MetadataRoute.Manifest {
     id: '/',
     name: 'អាហារដ្ឋាន ចឹកមី - Food POS',
     short_name: 'ចឹកមី POS',
-    description: 'ប្រព័ន្ធលក់ និងគ្រប់គ្រងអាហារដ្ឋាន ចឹកមី ដំណើរការដោយគ្មានអ៊ីនធឺណិត (Offline PWA)',
+    description: 'ប្រព័ន្ធគ្រប់គ្រងការលក់តាមតុ មុខម្ហូប និងរបាយការណ៍ចំណេញ-ខាត អាហារដ្ឋាន ចឹកមី',
     start_url: '/',
     scope: '/',
     display: 'standalone',
-    orientation: 'any',
-    background_color: '#171717',
-    theme_color: '#d97706',
+    background_color: '#090b10',
+    theme_color: '#090b10',
     lang: 'km',
+    categories: ['business', 'food', 'finance', 'productivity'],
     icons: [
       {
         src: '/pwa-192x192.png',
@@ -32,13 +32,6 @@ export default function manifest(): MetadataRoute.Manifest {
         type: 'image/png',
         purpose: 'maskable',
       },
-      {
-        src: '/icon.svg',
-        sizes: '512x512',
-        type: 'image/svg+xml',
-        purpose: 'any',
-      },
     ],
-    categories: ['food', 'business', 'productivity'],
   };
 }
