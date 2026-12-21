@@ -64,3 +64,28 @@ export interface FilterState {
   initialLetter: string;
   searchQuery: string;
 }
+
+export type DayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface DayHours {
+  open: string; // HH:mm
+  close: string; // HH:mm
+  isClosed: boolean;
+}
+
+export interface StaffShift {
+  id: string;
+  name: string;
+  role: string;
+  days: DayKey[];
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  note?: string;
+}
+
+export interface StoreScheduleConfig {
+  hours: Record<DayKey, DayHours>;
+  staffShifts: StaffShift[];
+  updatedAt: number;
+}
+

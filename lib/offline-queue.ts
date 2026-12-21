@@ -4,6 +4,7 @@ import type { ExpenseItem, FoodItem, OrderItem, SaleReceipt } from './types';
 export type OfflineQueueOp =
   | { id: string; key: string; createdAt: number; type: 'add-table'; name: string; sortOrder: number }
   | { id: string; key: string; createdAt: number; type: 'delete-table'; name: string }
+  | { id: string; key: string; createdAt: number; type: 'rename-table'; oldName: string; newName: string }
   | { id: string; key: string; createdAt: number; type: 'save-food'; item: FoodItem }
   | { id: string; key: string; createdAt: number; type: 'delete-food'; foodId: string }
   | { id: string; key: string; createdAt: number; type: 'save-order'; tableName: string; items: OrderItem[] }
@@ -15,6 +16,7 @@ export type OfflineQueueOp =
 type QueueOpInput =
   | { type: 'add-table'; name: string; sortOrder: number }
   | { type: 'delete-table'; name: string }
+  | { type: 'rename-table'; oldName: string; newName: string }
   | { type: 'save-food'; item: FoodItem }
   | { type: 'delete-food'; foodId: string }
   | { type: 'save-order'; tableName: string; items: OrderItem[] }
@@ -26,6 +28,7 @@ type QueueOpInput =
 export interface OfflineFlushHandlers {
   addTable: (branchId: BranchId, name: string, sortOrder: number) => Promise<boolean>;
   deleteTable: (branchId: BranchId, name: string) => Promise<boolean>;
+  renameTable: (branchId: BranchId, oldName: string, newName: string) => Promise<boolean>;
   saveFood: (branchId: BranchId, item: FoodItem) => Promise<boolean>;
   deleteFood: (branchId: BranchId, foodId: string) => Promise<boolean>;
   saveOrder: (branchId: BranchId, tableName: string, items: OrderItem[]) => Promise<boolean>;
@@ -47,6 +50,8 @@ function opCoalesceKey(op: QueueOpInput): string {
     case 'add-table':
     case 'delete-table':
       return `table:${op.name}`;
+    case 'rename-table':
+      return `table-rename:${op.oldName}:${op.newName}:${Date.now()}`;
     case 'save-food':
       return `food:${op.item.id}`;
     case 'delete-food':
@@ -144,6 +149,9 @@ export async function flushOfflineQueue(
             break;
           case 'delete-table':
             ok = await handlers.deleteTable(branchId, op.name);
+            break;
+          case 'rename-table':
+            ok = await handlers.renameTable(branchId, op.oldName, op.newName);
             break;
           case 'save-food':
             ok = await handlers.saveFood(branchId, op.item);

@@ -27,6 +27,7 @@ import {
   cloudDeleteFood,
   cloudDeleteTable,
   cloudPushSnapshot,
+  cloudRenameTable,
   cloudSaveExpense,
   cloudSaveFood,
   cloudSaveReceipt,
@@ -401,6 +402,7 @@ export default function HomePage() {
       const result = await flushOfflineQueue(branchId, {
         addTable: cloudAddTable,
         deleteTable: cloudDeleteTable,
+        renameTable: cloudRenameTable,
         saveFood: cloudSaveFood,
         deleteFood: cloudDeleteFood,
         saveOrder: cloudSaveTableOrder,
@@ -870,6 +872,57 @@ export default function HomePage() {
     }
   };
 
+  const handleRenameTable = (oldName: string, newName: string) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const cleanOld = oldName.trim();
+    const cleanNew = sanitizeTableName(newName);
+    if (!cleanOld || !cleanNew || cleanOld === cleanNew) return;
+    if (tablesList.includes(cleanNew)) return;
+
+    const keys = branchStorageKeys(branchId);
+    const nextTables = tablesList.map((t) => (t === cleanOld ? cleanNew : t));
+    saveTablesList(nextTables);
+
+    setOrdersByTable((prev) => {
+      if (!(cleanOld in prev)) return prev;
+      const next = { ...prev };
+      next[cleanNew] = next[cleanOld];
+      delete next[cleanOld];
+      try {
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    if (activeTable === cleanOld) {
+      setActiveTable(cleanNew);
+    }
+
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudRenameTable(branchId, cleanOld, cleanNew).then((ok) => {
+        if (!ok) {
+          setPendingSyncCount(
+            enqueueOfflineOp(branchId, {
+              type: 'rename-table',
+              oldName: cleanOld,
+              newName: cleanNew,
+            })
+          );
+        }
+      });
+    } else {
+      setPendingSyncCount(
+        enqueueOfflineOp(branchId, {
+          type: 'rename-table',
+          oldName: cleanOld,
+          newName: cleanNew,
+        })
+      );
+    }
+  };
+
   const handleUpdateFoodItems = (items: FoodItem[]) => {
     setFoodItems(items);
     if (!activeBranch) return;
@@ -1238,6 +1291,7 @@ export default function HomePage() {
                 onSelectTable={setActiveTable}
                 onAddTable={handleAddTable}
                 onDeleteTable={handleDeleteTable}
+                onRenameTable={handleRenameTable}
                 onUpdateTableOrder={handleUpdateTableOrder}
                 onTransferTableOrder={handleTransferTableOrder}
                 onCompleteSale={handleCompleteSale}

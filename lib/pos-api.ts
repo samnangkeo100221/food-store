@@ -315,6 +315,23 @@ export async function cloudDeleteTable(branchId: BranchId, name: string): Promis
   }
 }
 
+export async function cloudRenameTable(
+  branchId: BranchId,
+  oldName: string,
+  newName: string
+): Promise<boolean> {
+  try {
+    const res = await fetch('/api/pos/tables', {
+      method: 'PATCH',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ branchId, oldName, newName }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function cloudSaveTableOrder(
   branchId: BranchId,
   tableName: string,

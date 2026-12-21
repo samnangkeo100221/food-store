@@ -17,7 +17,10 @@ import {
   TrendingUp,
   Image as ImageIcon,
   Sparkles,
+  ArrowUpDown,
 } from 'lucide-react';
+
+type FoodSortOption = 'default' | 'price_asc' | 'price_desc' | 'name_asc' | 'name_desc';
 
 interface FoodManagementViewProps {
   foodItems: FoodItem[];
@@ -55,9 +58,10 @@ export default function FoodManagementView({
   const [costPrice, setCostPrice] = useState<number>(5000);
   const [sellingPrice, setSellingPrice] = useState<number>(10000);
 
-  // Filter & Search
+  // Filter, Search & Sort
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ទាំងអស់');
+  const [sortBy, setSortBy] = useState<FoodSortOption>('default');
 
   // Existing categories
   const categories = useMemo(() => {
@@ -160,9 +164,9 @@ export default function FoodManagementView({
     setIsModalOpen(false);
   };
 
-  // Filtered foods
+  // Filtered and Sorted foods
   const filteredFoods = useMemo(() => {
-    return foodItems.filter((item) => {
+    const result = foodItems.filter((item) => {
       const matchesCategory =
         selectedCategory === 'ទាំងអស់' || item.category === selectedCategory;
       const matchesSearch =
@@ -171,7 +175,19 @@ export default function FoodManagementView({
         item.initialLetter.includes(searchQuery.trim());
       return matchesCategory && matchesSearch;
     });
-  }, [foodItems, selectedCategory, searchQuery]);
+
+    if (sortBy === 'price_asc') {
+      result.sort((a, b) => a.sellingPrice - b.sellingPrice);
+    } else if (sortBy === 'price_desc') {
+      result.sort((a, b) => b.sellingPrice - a.sellingPrice);
+    } else if (sortBy === 'name_asc') {
+      result.sort((a, b) => a.name.localeCompare(b.name, 'km'));
+    } else if (sortBy === 'name_desc') {
+      result.sort((a, b) => b.name.localeCompare(a.name, 'km'));
+    }
+
+    return result;
+  }, [foodItems, selectedCategory, searchQuery, sortBy]);
 
   const unitProfit = sellingPrice - costPrice;
   const marginPercent = sellingPrice > 0 ? ((unitProfit / sellingPrice) * 100).toFixed(0) : '0';
@@ -214,6 +230,22 @@ export default function FoodManagementView({
             placeholder="ស្វែងរកតាមឈ្មោះមុខម្ហូប ឬអក្សរដំបូង..."
             className="w-full bg-neutral-900 border border-neutral-700 rounded-xl pl-10 pr-4 py-2 text-xs sm:text-sm text-neutral-100 placeholder:text-neutral-500 focus:outline-none focus:border-amber-500"
           />
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <ArrowUpDown className="w-4 h-4 text-neutral-400 shrink-0" />
+          <select
+            aria-label="តម្រៀបមុខម្ហូប"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as FoodSortOption)}
+            className="w-full sm:w-auto bg-neutral-900 border border-neutral-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-neutral-100 focus:outline-none focus:border-amber-500 cursor-pointer"
+          >
+            <option value="default">តម្រៀប: លំនាំដើម</option>
+            <option value="price_asc">តម្លៃ: ទាប → ខ្ពស់</option>
+            <option value="price_desc">តម្លៃ: ខ្ពស់ → ទាប</option>
+            <option value="name_asc">អក្ខរក្រម: ក → អ</option>
+            <option value="name_desc">អក្ខរក្រម: អ → ក</option>
+          </select>
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">

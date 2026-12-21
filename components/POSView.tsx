@@ -26,6 +26,11 @@ import {
   Delete,
   CheckCircle2,
   Percent,
+  ArrowUpDown,
+  UtensilsCrossed,
+  Armchair,
+  ShoppingBag,
+  MessageSquareText,
 } from 'lucide-react';
 
 interface POSViewProps {
@@ -36,10 +41,13 @@ interface POSViewProps {
   onSelectTable: (table: string) => void;
   onAddTable?: (tableName: string) => void;
   onDeleteTable?: (tableName: string) => void;
+  onRenameTable?: (oldName: string, newName: string) => void;
   onUpdateTableOrder: (table: string, items: OrderItem[]) => void;
   onTransferTableOrder?: (sourceTable: string, targetTable: string) => void;
   onCompleteSale: (receipt: SaleReceipt) => void;
 }
+
+type FoodSortOption = 'default' | 'price_asc' | 'price_desc' | 'name_asc' | 'name_desc';
 
 type PendingConfirmAction =
   | { type: 'add-table'; tableName: string; selectForTransfer?: boolean }
@@ -54,6 +62,7 @@ export default function POSView({
   onSelectTable,
   onAddTable,
   onDeleteTable,
+  onRenameTable,
   onUpdateTableOrder,
   onTransferTableOrder,
   onCompleteSale,
@@ -74,6 +83,12 @@ export default function POSView({
   const [isCreatingTransferTable, setIsCreatingTransferTable] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Rename table modal state
+  const [isRenameModalOpen, setIsRenameModalOpen] = useState(false);
+  const [tableToRename, setTableToRename] = useState('');
+  const [renameInputValue, setRenameInputValue] = useState('');
+  const [renameError, setRenameError] = useState('');
+
   // Ensure activeTable is always valid (empty string when no table exists yet)
   const currentTable = tablesList.includes(activeTable)
     ? activeTable
@@ -82,9 +97,10 @@ export default function POSView({
   // Catalog collapse state (collapses after selecting a dish, re-opens on category pick or after adding)
   const [isCatalogCollapsed, setIsCatalogCollapsed] = useState(false);
 
-  // Filters (Category & Initial Letter)
+  // Filters (Category, Initial Letter & Sort)
   const [selectedCategory, setSelectedCategory] = useState<string>('ទាំងអស់');
   const [selectedInitialLetter, setSelectedInitialLetter] = useState<string>('');
+  const [sortBy, setSortBy] = useState<FoodSortOption>('default');
 
   // Active Selected Food for the "កាតលក់"
   const [activeFood, setActiveFood] = useState<FoodItem | null>(null);
@@ -180,8 +196,18 @@ export default function POSView({
       result = [...matchStarts, ...matchContains];
     }
 
+    if (sortBy === 'price_asc') {
+      result.sort((a, b) => a.sellingPrice - b.sellingPrice);
+    } else if (sortBy === 'price_desc') {
+      result.sort((a, b) => b.sellingPrice - a.sellingPrice);
+    } else if (sortBy === 'name_asc') {
+      result.sort((a, b) => a.name.localeCompare(b.name, 'km'));
+    } else if (sortBy === 'name_desc') {
+      result.sort((a, b) => b.name.localeCompare(a.name, 'km'));
+    }
+
     return result;
-  }, [foodItems, selectedCategory, selectedInitialLetter]);
+  }, [foodItems, selectedCategory, selectedInitialLetter, sortBy]);
 
   // Handle dish selection:
   // "ក្រោយចុចរើសម្ហូបរួចលាក់បញ្ជីម្ហូប" -> auto collapse catalog!
@@ -376,6 +402,52 @@ export default function POSView({
       tableName,
       itemCount: items.length,
     });
+  };
+
+  // Open rename table modal for a given table (defaults to currentTable)
+  const handleOpenRenameModal = (tableName: string) => {
+    if (!tableName) return;
+    setTableToRename(tableName);
+    setRenameInputValue(tableName);
+    setRenameError('');
+    setIsRenameModalOpen(true);
+  };
+
+  // Submit rename table with validation against empty/duplicate names
+  const handleRenameTableSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const oldName = tableToRename;
+    const trimmed = renameInputValue.trim();
+
+    if (!trimmed) {
+      setRenameError('សូមបញ្ចូលឈ្មោះតុថ្មី!');
+      return;
+    }
+    if (trimmed.length > 60) {
+      setRenameError('ឈ្មោះតុវែងពេក (អតិបរមា ៦០ តួអក្សរ)!');
+      return;
+    }
+    if (trimmed === oldName) {
+      setIsRenameModalOpen(false);
+      return;
+    }
+    if (tablesList.includes(trimmed)) {
+      setRenameError(`ឈ្មោះតុ "${trimmed}" មានរួចហើយ!`);
+      return;
+    }
+
+    if (onRenameTable) {
+      onRenameTable(oldName, trimmed);
+    } else {
+      setLocalTablesList((prev) => prev.map((t) => (t === oldName ? trimmed : t)));
+      if (currentTable === oldName) {
+        onSelectTable(trimmed);
+      }
+    }
+
+    setIsRenameModalOpen(false);
+    setRenameError('');
+    showToast(`បានកែប្រែឈ្មោះ "${oldName}" ទៅជា "${trimmed}" រួចរាល់!`);
   };
 
   // Execute confirmed dialog action
@@ -635,11 +707,41 @@ export default function POSView({
       {/* 1. HORIZONTAL TABLE TABS (តុ១, តុ២, តុ៣,...)               */}
       {/* ========================================================= */}
       <div className="bg-neutral-850 border border-neutral-800 rounded-2xl p-2 shadow-sm space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs px-0.5">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-neutral-200">Tab តុ:</span>
-            <span className="text-[11px] text-amber-400 font-semibold">
-              កំពុងលក់ {overallStats.occupied} តុ · សរុប {formatKHR(overallStats.totalUnpaid)}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-bold text-neutral-200 mr-0.5">តុ:</span>
+            <span
+              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg border"
+              style={{
+                backgroundColor: 'var(--t-amber-soft)',
+                borderColor: 'var(--t-amber-border)',
+                color: 'var(--t-amber-text)',
+              }}
+            >
+              <UtensilsCrossed className="w-3 h-3" />
+              <span>កំពុងលក់ {overallStats.occupied}</span>
+            </span>
+            <span
+              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg border"
+              style={{
+                backgroundColor: 'var(--t-emerald-soft)',
+                borderColor: 'var(--t-emerald-border)',
+                color: 'var(--t-emerald-text)',
+              }}
+            >
+              <Armchair className="w-3 h-3" />
+              <span>ទំនេរ {Math.max(0, tablesList.length - overallStats.occupied)}</span>
+            </span>
+            <span
+              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg border tabular-nums"
+              style={{
+                backgroundColor: 'var(--t-surface-elevated)',
+                borderColor: 'var(--t-border-strong)',
+                color: 'var(--t-accent)',
+              }}
+            >
+              <Coins className="w-3 h-3" />
+              <span>{formatKHR(overallStats.totalUnpaid)}</span>
             </span>
           </div>
 
@@ -669,6 +771,19 @@ export default function POSView({
               </button>
             )}
 
+            {/* Rename Active Table */}
+            {currentTable && (
+              <button
+                type="button"
+                onClick={() => handleOpenRenameModal(currentTable)}
+                className="px-2 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-neutral-700 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                title={`កែប្រែឈ្មោះ "${currentTable}"`}
+              >
+                <Edit2 className="w-3 h-3" />
+                <span>កែឈ្មោះតុ</span>
+              </button>
+            )}
+
             {/* Delete Active Table */}
             {currentTable && (
               <button
@@ -693,10 +808,10 @@ export default function POSView({
           </div>
         </div>
 
-        {/* Compact Single-Row Table Strip with horizontal scroll */}
-        <div className="flex items-center gap-1.5 overflow-x-auto py-1 px-0.5 scrollbar-thin">
+        {/* Enhanced Interactive Table Cards Strip */}
+        <div className="flex items-stretch gap-2 overflow-x-auto py-1 px-0.5 scrollbar-thin">
           {tablesList.length === 0 ? (
-            <div className="w-full py-2 px-3 rounded-xl border border-dashed border-neutral-700 text-[11px] text-neutral-400 flex items-center justify-between gap-2">
+            <div className="w-full py-2.5 px-3 rounded-xl border border-dashed border-neutral-700 text-[11px] text-neutral-400 flex items-center justify-between gap-2">
               <span>មិនទាន់មានតុនៅឡើយទេ — សូមចុច «បន្ថែមតុ» ដើម្បីបង្កើតតុជាក់ស្ដែង។</span>
             </div>
           ) : (
@@ -705,17 +820,33 @@ export default function POSView({
               const isOccupied = items.length > 0;
               const isSelected = tbl === currentTable;
               const tableTotal = items.reduce((acc, it) => acc + it.sellingPrice * it.quantity, 0);
+              const totalDishes = items.reduce((acc, it) => acc + it.quantity, 0);
+              const hasNotes = items.some((it) => Boolean(it.note && it.note.trim()));
 
               return (
                 <div
                   key={tbl}
-                  className={`theme-card table-card-interactive group relative flex items-center rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border ${
+                  className="theme-card table-card-interactive group relative flex items-stretch rounded-xl whitespace-nowrap shrink-0 border transition-all duration-150"
+                  style={
                     isSelected
-                      ? 'bg-amber-500 text-neutral-950 border-amber-400 shadow-md shadow-amber-500/25 ring-2 ring-amber-400/40'
+                      ? {
+                          backgroundColor: 'var(--t-accent)',
+                          borderColor: 'var(--t-accent)',
+                          color: 'var(--t-accent-on-solid)',
+                          boxShadow: 'var(--t-focus-ring)',
+                        }
                       : isOccupied
-                      ? 'bg-amber-950/40 text-amber-300 border-amber-500/50 hover:bg-amber-900/40'
-                      : 'bg-neutral-900 text-neutral-300 border-neutral-700/80 hover:bg-neutral-800 hover:text-neutral-100'
-                  }`}
+                      ? {
+                          backgroundColor: 'var(--t-amber-soft)',
+                          borderColor: 'var(--t-amber-border)',
+                          color: 'var(--t-text-primary)',
+                        }
+                      : {
+                          backgroundColor: 'var(--t-surface-nested)',
+                          borderColor: 'var(--t-border-strong)',
+                          color: 'var(--t-text-primary)',
+                        }
+                  }
                 >
                   <button
                     type="button"
@@ -725,63 +856,160 @@ export default function POSView({
                       setIsFreshQty(true);
                       setIsCatalogCollapsed(false);
                     }}
-                    title={`${tbl}${isOccupied ? ` · ${items.length} មុខ (${formatKHR(tableTotal)})` : ' · ទំនេរ'}`}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-left"
-                  >
-                    {/* Live Status Dot */}
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${isOccupied ? 'animate-pulse' : ''}`}
-                      style={{
-                        backgroundColor: isSelected
-                          ? 'var(--t-accent-on-solid)'
-                          : isOccupied
-                          ? 'var(--t-amber)'
-                          : 'var(--t-emerald)',
-                      }}
-                    />
-
-                    {/* Table Name */}
-                    <span className="font-bold text-xs leading-none">{tbl}</span>
-
-                    {/* Single-row inline bill amount (occupied) or idle status */}
-                    {isOccupied ? (
-                      <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold tabular-nums leading-none ${
-                          isSelected
-                            ? 'bg-neutral-950 text-amber-400'
-                            : 'bg-amber-500 text-neutral-950'
-                        }`}
-                      >
-                        {items.length} · {formatKHR(tableTotal)}
-                      </span>
-                    ) : (
-                      <span
-                        className="text-[10px] font-semibold leading-none opacity-80"
-                        style={{
-                          color: isSelected
-                            ? 'var(--t-accent-on-solid)'
-                            : 'var(--t-emerald-text)',
-                        }}
-                      >
-                        ទំនេរ
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleRequestDeleteTable(tbl);
-                    }}
-                    className={`pr-1.5 pl-0.5 py-1.5 opacity-60 hover:opacity-100 transition-opacity ${
-                      isSelected ? 'text-neutral-950' : 'text-red-400'
+                    title={`${tbl}${
+                      isOccupied
+                        ? ` · កំពុងមានភ្ញៀវ · ${items.length} មុខ (${totalDishes} ចាន) · ${formatKHR(tableTotal)}${hasNotes ? ' · មានកំណត់ចំណាំ' : ''}`
+                        : ' · ទំនេរ (រួចរាល់ទទួលភ្ញៀវ)'
                     }`}
-                    title={`លុប ${tbl}`}
-                    aria-label={`លុប ${tbl}`}
+                    className="flex items-center gap-2.5 pl-2.5 pr-1.5 py-2 text-left min-w-[126px]"
                   >
-                    <X className="w-3 h-3" />
+                    {/* Leading Status Icon Badge */}
+                    <div
+                      className="relative w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border"
+                      style={
+                        isSelected
+                          ? {
+                              backgroundColor: 'rgba(0,0,0,0.14)',
+                              borderColor: 'rgba(0,0,0,0.12)',
+                              color: 'var(--t-accent-on-solid)',
+                            }
+                          : isOccupied
+                          ? {
+                              backgroundColor: 'var(--t-surface-card)',
+                              borderColor: 'var(--t-amber-border)',
+                              color: 'var(--t-amber-text)',
+                            }
+                          : {
+                              backgroundColor: 'var(--t-emerald-soft)',
+                              borderColor: 'var(--t-emerald-border)',
+                              color: 'var(--t-emerald-text)',
+                            }
+                      }
+                    >
+                      {isOccupied ? (
+                        <UtensilsCrossed className="w-4 h-4" />
+                      ) : (
+                        <Armchair className="w-4 h-4" />
+                      )}
+                      {isOccupied && (
+                        <span
+                          className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full animate-pulse border-2"
+                          style={{
+                            backgroundColor: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-amber)',
+                            borderColor: isSelected ? 'var(--t-accent)' : 'var(--t-surface-card)',
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    {/* Table Name + Status / Bill Details */}
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-xs leading-none">{tbl}</span>
+                        {hasNotes && (
+                          <span
+                            title="មានកំណត់ចំណាំម្ហូប"
+                            className="inline-flex items-center justify-center"
+                            style={{
+                              color: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-amber-text)',
+                            }}
+                          >
+                            <MessageSquareText className="w-3 h-3" />
+                          </span>
+                        )}
+                      </div>
+
+                      {isOccupied ? (
+                        <div className="flex items-center gap-1 text-[10px] leading-none font-bold tabular-nums">
+                          <span className="inline-flex items-center gap-0.5 opacity-85">
+                            <ShoppingBag className="w-2.5 h-2.5" />
+                            {totalDishes}
+                          </span>
+                          <span className="opacity-50">·</span>
+                          <span
+                            style={{
+                              color: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-amber-text)',
+                            }}
+                          >
+                            {formatKHR(tableTotal)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div
+                          className="flex items-center gap-1 text-[10px] font-semibold leading-none"
+                          style={{
+                            color: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-emerald-text)',
+                          }}
+                        >
+                          <CheckCircle2 className="w-2.5 h-2.5" />
+                          <span>ទំនេរ</span>
+                        </div>
+                      )}
+                    </div>
                   </button>
+
+                  {/* Quick Table Action Icons */}
+                  <div
+                    className="flex flex-col items-center justify-center gap-0.5 pr-1.5 pl-1 border-l"
+                    style={{
+                      borderColor: isSelected
+                        ? 'rgba(0,0,0,0.12)'
+                        : isOccupied
+                        ? 'var(--t-amber-border)'
+                        : 'var(--t-border)',
+                    }}
+                  >
+                    {isOccupied && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectTable(tbl);
+                          setActiveFood(null);
+                          setIsFreshQty(true);
+                          setIsCatalogCollapsed(false);
+                          // Wait a frame so currentTable updates before opening transfer modal if clicking a non-active occupied table
+                          if (tbl === currentTable) {
+                            handleOpenTransferModal();
+                          } else {
+                            window.setTimeout(() => {
+                              const otherTables = tablesList.filter((t) => t !== tbl);
+                              const emptyTable = otherTables.find(
+                                (t) => !ordersByTable[t] || ordersByTable[t].length === 0
+                              );
+                              setTargetTableForTransfer(emptyTable || otherTables[0] || '');
+                              setIsCreatingTransferTable(false);
+                              setNewTransferTableName('');
+                              setIsTransferModalOpen(true);
+                            }, 0);
+                          }
+                        }}
+                        className="p-1 rounded-md opacity-75 hover:opacity-100 transition-opacity"
+                        style={{
+                          color: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-amber-text)',
+                        }}
+                        title={`ផ្ទេរ ${tbl}`}
+                        aria-label={`ផ្ទេរ ${tbl}`}
+                      >
+                        <ArrowRightLeft className="w-3 h-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRequestDeleteTable(tbl);
+                      }}
+                      className="p-1 rounded-md opacity-60 hover:opacity-100 transition-opacity"
+                      style={{
+                        color: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-rose-text)',
+                      }}
+                      title={`លុប ${tbl}`}
+                      aria-label={`លុប ${tbl}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
               );
             })
@@ -846,6 +1074,26 @@ export default function POSView({
               {cat}
             </button>
           ))}
+        </div>
+
+        {/* Sort Selector */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <ArrowUpDown className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+          <select
+            aria-label="តម្រៀបមុខម្ហូប"
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value as FoodSortOption);
+              setIsCatalogCollapsed(false);
+            }}
+            className="bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 py-1.5 text-xs font-medium text-neutral-200 focus:outline-none focus:border-amber-500 cursor-pointer min-h-[34px] w-full sm:w-auto"
+          >
+            <option value="default">តម្រៀប: លំនាំដើម</option>
+            <option value="price_asc">តម្លៃ: ទាប → ខ្ពស់</option>
+            <option value="price_desc">តម្លៃ: ខ្ពស់ → ទាប</option>
+            <option value="name_asc">អក្ខរក្រម: ក → អ</option>
+            <option value="name_desc">អក្ខរក្រម: អ → ក</option>
+          </select>
         </div>
 
         {/* Initial Letter quick filter */}
@@ -2000,6 +2248,98 @@ export default function POSView({
                 </span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Rename Table Modal */}
+      {isRenameModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setIsRenameModalOpen(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setIsRenameModalOpen(false);
+          }}
+        >
+          <div
+            className="relative w-full max-w-sm bg-neutral-900 border border-neutral-700 rounded-2xl shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
+              <h3 className="text-base font-bold text-neutral-100 flex items-center gap-2">
+                <Edit2 className="w-4 h-4 text-amber-400" />
+                <span>កែប្រែឈ្មោះតុ</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsRenameModalOpen(false)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 transition-colors"
+                aria-label="បិទ"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRenameTableSubmit} className="space-y-3.5">
+              {tablesList.length > 1 && (
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-neutral-300">ជ្រើសរើសតុដែលត្រូវកែ:</label>
+                  <select
+                    value={tableToRename}
+                    onChange={(e) => {
+                      const nextTbl = e.target.value;
+                      setTableToRename(nextTbl);
+                      setRenameInputValue(nextTbl);
+                      setRenameError('');
+                    }}
+                    className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-2 text-xs sm:text-sm text-neutral-100 focus:outline-none focus:border-amber-500"
+                  >
+                    {tablesList.map((tbl) => (
+                      <option key={tbl} value={tbl}>
+                        {tbl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-neutral-300">
+                  ឈ្មោះតុថ្មីសម្រាប់ &quot;{tableToRename}&quot;:
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={60}
+                  value={renameInputValue}
+                  onChange={(e) => {
+                    setRenameInputValue(e.target.value);
+                    if (renameError) setRenameError('');
+                  }}
+                  placeholder="ឧ. តុ ១, VIP 1, សួនច្បារ..."
+                  className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3.5 py-2.5 text-sm text-neutral-100 focus:outline-none focus:border-amber-500"
+                />
+                {renameError && (
+                  <p className="text-xs text-red-400 font-medium pt-0.5">{renameError}</p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 pt-2 border-t border-neutral-800">
+                <button
+                  type="button"
+                  onClick={() => setIsRenameModalOpen(false)}
+                  className="flex-1 px-3 py-2.5 rounded-xl border border-neutral-700 text-neutral-300 hover:bg-neutral-800 text-xs font-semibold transition-colors"
+                >
+                  បោះបង់
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 text-xs font-bold transition-colors shadow-md shadow-amber-500/20"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>រក្សាទុក</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

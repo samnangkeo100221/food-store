@@ -91,3 +91,106 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: 'Failed to delete table.' }, { status: 500 });
   }
 }
+
+export async function PATCH(req: NextRequest) {
+  const auth = await requireRequestAuth(req);
+  if (!auth) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  const supabase = getSupabaseServerClient();
+  if (!supabase) {
+    return NextResponse.json({ configured: false, error: 'Supabase not configured.' }, { status: 503 });
+  }
+  try {
+    const body = await req.json();
+    const branchId = resolveAuthorizedBranch(auth, body?.branchId);
+    if (!branchId) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+    const oldName = sanitizeTableName(body?.oldName);
+    const newName = sanitizeTableName(body?.newName);
+    if (!oldName || !newName) {
+      return NextResponse.json({ error: 'Invalid table name.' }, { status: 400 });
+    }
+    if (oldName === newName) {
+      return NextResponse.json({ ok: true, oldName, newName, branchId });
+    }
+
+    const { data: duplicateRows, error: dupErr } = await supabase
+      .from('pos_tables')
+      .select('name')
+      .eq('branch_id', branchId)
+      .eq('name', newName)
+      .limit(1);
+
+    if (dupErr) {
+      console.error('Supabase PATCH /tables duplicate check error:', dupErr.message);
+      return NextResponse.json({ error: 'Failed to check table name.' }, { status: 500 });
+    }
+    if (duplicateRows && duplicateRows.length > 0) {
+      return NextResponse.json({ error: 'Table name already exists.' }, { status: 409 });
+    }
+
+    const { data: existingOld } = await supabase
+      .from('pos_tables')
+      .select('name, sort_order')
+      .eq('branch_id', branchId)
+      .eq('name', oldName)
+      .limit(1);
+
+    if (existingOld && existingOld.length > 0) {
+      const { error: updateErr } = await supabase
+        .from('pos_tables')
+        .update({ name: newName })
+        .eq('branch_id', branchId)
+        .eq('name', oldName);
+      if (updateErr) {
+        console.error('Supabase PATCH /tables update error:', updateErr.message);
+        return NextResponse.json({ error: 'Failed to rename table.' }, { status: 500 });
+      }
+    } else {
+      const { data: lastRow } = await supabase
+        .from('pos_tables')
+        .select('sort_order')
+        .eq('branch_id', branchId)
+        .order('sort_order', { ascending: false })
+        .limit(1);
+      const nextSort = lastRow && lastRow[0] ? Number(lastRow[0].sort_order) + 1 : 0;
+      const { error: insertErr } = await supabase
+        .from('pos_tables')
+        .upsert(
+          { branch_id: branchId, name: newName, sort_order: nextSort },
+          { onConflict: 'branch_id,name' }
+        );
+      if (insertErr) {
+        console.error('Supabase PATCH /tables upsert error:', insertErr.message);
+        return NextResponse.json({ error: 'Failed to rename table.' }, { status: 500 });
+      }
+    }
+
+    // Move any active table order to the new table name without touching historical receipts
+    const { data: targetOrderRows } = await supabase
+      .from('pos_table_orders')
+      .select('table_name')
+      .eq('branch_id', branchId)
+      .eq('table_name', newName)
+      .limit(1);
+
+    if (!targetOrderRows || targetOrderRows.length === 0) {
+      const { error: orderUpdateErr } = await supabase
+        .from('pos_table_orders')
+        .update({ table_name: newName })
+        .eq('branch_id', branchId)
+        .eq('table_name', oldName);
+      if (orderUpdateErr) {
+        console.error('Supabase PATCH /tables order update error:', orderUpdateErr.message);
+        return NextResponse.json({ error: 'Failed to rename table order.' }, { status: 500 });
+      }
+    }
+
+    return NextResponse.json({ ok: true, oldName, newName, branchId });
+  } catch {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+}
+

@@ -5,6 +5,7 @@ import { ThemeMode } from '@/lib/types';
 import { THEME_LIST } from '@/lib/theme';
 import PWAInstallButton from './PWAInstallButton';
 import AccountManagerSection from './AccountManagerSection';
+import StoreScheduleSection from './StoreScheduleSection';
 import type { PublicAccount } from '@/lib/auth-types';
 import {
   Check,
@@ -142,10 +143,10 @@ export default function SettingsModal({
                 className="text-base font-bold"
                 style={{ color: 'var(--t-text-primary)' }}
               >
-                ការកំណត់រចនាប័ទ្មពណ៌ (Theme Settings)
+                ការកំណត់ហាង និងប្រព័ន្ធ (Settings)
               </h2>
               <p className="text-xs" style={{ color: 'var(--t-text-muted)' }}>
-                ជ្រើសរើសផ្ទៃបង្ហាញ ៤ ប្រភេទ ដោយរក្សាទុកស្វ័យប្រវត្តិក្នុងឧបករណ៍នេះ
+                គ្រប់គ្រងគណនី ម៉ោងបើក-បិទ កាលវិភាគបុគ្គលិក និងផ្ទៃបង្ហាញ ៤ ប្រភេទ
               </p>
             </div>
           </div>
@@ -168,6 +169,13 @@ export default function SettingsModal({
             onAccountsUpdated={onAccountsUpdated}
           />
         )}
+
+        {/* Store Opening Hours & Staff Work Schedule */}
+        <StoreScheduleSection
+          key={activeBranchId || 'owner'}
+          branchKey={activeBranchId || 'owner'}
+          branchLabel={activeBranchLabel}
+        />
 
         {/* Install App (PWA) Section */}
         <PWAInstallButton variant="card" />
