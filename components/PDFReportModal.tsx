@@ -117,22 +117,22 @@ export default function PDFReportModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto">
-      <div className="relative w-full max-w-4xl bg-neutral-900 border border-neutral-700 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col my-auto max-h-[95vh] overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 dark:bg-black/85 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto">
+      <div className="relative w-full max-w-4xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-700 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col my-auto max-h-[95vh] overflow-hidden">
         {/* Header toolbar (Hidden during print) */}
-        <div className="no-print flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-neutral-800 bg-neutral-900/90 shrink-0">
+        <div className="no-print flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-stone-200 dark:border-neutral-800 bg-stone-50 dark:bg-neutral-900/90 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400">
               <FileText className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-sm sm:text-base font-bold text-neutral-100 flex items-center gap-2">
+              <h3 className="text-sm sm:text-base font-bold text-stone-900 dark:text-neutral-100 flex items-center gap-2">
                 <span>ទាញយករបាយការណ៍ PDF (Daily Report)</span>
-                <span className="text-xs px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 font-normal">
+                <span className="text-xs px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-normal">
                   {dateLabel}
                 </span>
               </h3>
-              <p className="text-[11px] text-neutral-400">
+              <p className="text-[11px] text-stone-500 dark:text-neutral-400">
                 អាចទាញយក ឬបោះពុម្ពរក្សាទុកជាឯកសារ PDF A4 បានភ្លាមៗ
               </p>
             </div>
@@ -142,10 +142,10 @@ export default function PDFReportModal({
             <button
               type="button"
               onClick={handleDownloadFile}
-              className="px-3 py-1.5 rounded-xl border border-neutral-700 hover:border-neutral-600 bg-neutral-800 text-neutral-200 text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 shadow-sm"
+              className="px-3 py-1.5 rounded-xl border border-stone-300 dark:border-neutral-700 hover:border-stone-400 dark:hover:border-neutral-600 bg-white dark:bg-neutral-800 hover:bg-stone-100 dark:hover:bg-neutral-700 text-stone-800 dark:text-neutral-200 text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 shadow-sm"
               title="ទាញយកឯកសាររបាយការណ៍ (.html file)"
             >
-              <Download className="w-4 h-4 text-amber-400" />
+              <Download className="w-4 h-4 text-amber-600 dark:text-amber-400" />
               <span className="hidden sm:inline">ទាញយកឯកសារ</span>
             </button>
 
@@ -162,7 +162,7 @@ export default function PDFReportModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-xl text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 transition-colors ml-1"
+              className="p-1.5 rounded-xl text-stone-500 dark:text-neutral-400 hover:text-stone-900 dark:hover:text-neutral-100 hover:bg-stone-200/70 dark:hover:bg-neutral-800 transition-colors ml-1"
             >
               <X className="w-5 h-5" />
             </button>
@@ -170,7 +170,7 @@ export default function PDFReportModal({
         </div>
 
         {/* Printable PDF Report Document Canvas */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-neutral-950/60 select-text">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-stone-200/80 dark:bg-neutral-950/60 select-text">
           <div
             ref={reportRef}
             className="printable-area max-w-3xl mx-auto bg-white text-neutral-900 rounded-xl shadow-lg p-6 sm:p-10 font-sans space-y-6"

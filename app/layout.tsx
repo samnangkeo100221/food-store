@@ -1,6 +1,7 @@
 import type {Metadata, Viewport} from 'next';
 import './globals.css'; // Global styles
 import OfflineIndicator from '@/components/OfflineIndicator';
+import { ThemeProvider } from '@/components/ThemeProvider';
 
 export const viewport: Viewport = {
   themeColor: '#d97706',
@@ -39,14 +40,41 @@ export const metadata: Metadata = {
   },
 };
 
+const themeInitScript = `
+(function() {
+  try {
+    var saved = localStorage.getItem('chak_mey_pos_theme_v1');
+    var theme = (saved === 'light' || saved === 'dark') ? saved : 'dark';
+    if (theme === 'dark') {
+      document.documentElement.classList.add('dark');
+      document.documentElement.style.colorScheme = 'dark';
+    } else {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.style.colorScheme = 'light';
+    }
+  } catch (e) {
+    document.documentElement.classList.add('dark');
+  }
+})();
+`;
+
 export default function RootLayout({children}: {children: React.ReactNode}) {
   return (
-    <html lang="km" className="overflow-x-hidden">
-      <body className="font-['Kantumruy_Pro',sans-serif] bg-neutral-900 text-neutral-100 antialiased selection:bg-amber-500 selection:text-neutral-950 min-h-screen overflow-x-hidden" suppressHydrationWarning>
-        {children}
-        <OfflineIndicator />
+    <html lang="km" className="dark overflow-x-hidden" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
+      <body
+        className="font-['Kantumruy_Pro',sans-serif] bg-stone-100 dark:bg-neutral-900 text-stone-900 dark:text-neutral-100 antialiased selection:bg-amber-500 selection:text-neutral-950 min-h-screen overflow-x-hidden transition-colors duration-200"
+        suppressHydrationWarning
+      >
+        <ThemeProvider>
+          {children}
+          <OfflineIndicator />
+        </ThemeProvider>
       </body>
     </html>
   );
 }
+
 

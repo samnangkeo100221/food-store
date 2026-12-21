@@ -1,8 +1,16 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 @import url('https://fonts.googleapis.com/css2?family=Kantumruy+Pro:ital,wght@0,300..700;1,300..700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+@theme {
+  --color-neutral-850: #1f1f1f;
+}
 
 @layer base {
   * {
+    border-color: rgba(0, 0, 0, 0.08);
+  }
+  .dark * {
     border-color: rgba(255, 255, 255, 0.08);
   }
   html, body {

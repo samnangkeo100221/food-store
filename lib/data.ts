@@ -1,21 +1,37 @@
-import { FoodItem, SaleReceipt } from './types';
+import { FoodItem, RestaurantTable, SaleReceipt, StoreSettings } from './types';
 
 export const STORE_NAME = 'អាហារដ្ឋាន ចឹកមី';
 
+export const DEFAULT_STORE_SETTINGS: StoreSettings = {
+  id: 'store_settings',
+  storeName: 'អាហារដ្ឋាន ចឹកមី',
+  storeSubtitle: 'CHAK MEY RESTAURANT · POS',
+  address: 'មហាវិថីព្រះមុនីវង្ស រាជធានីភ្នំពេញ',
+  phone: '012 345 678 / 098 765 432',
+  khqrImage: '',
+  updatedAt: 0,
+};
+
+// Default 5 tables (can add/delete more freely)
 export const DEFAULT_TABLES = [
   'តុ ១',
   'តុ ២',
   'តុ ៣',
   'តុ ៤',
   'តុ ៥',
-  'តុ ៦',
-  'តុ ៧',
-  'តុ ៨',
-  'តុ ៩',
-  'តុ ១០',
-  'តុ VIP',
-  'ខ្ចប់ (Takeaway)',
 ];
+
+export function createInitialRestaurantTables(): RestaurantTable[] {
+  const now = Date.now();
+  return DEFAULT_TABLES.map((name, idx) => ({
+    id: `table-${idx + 1}`,
+    name,
+    sortOrder: idx + 1,
+    status: 'vacant',
+    activeOrderId: null,
+    updatedAt: now,
+  }));
+}
 
 export const DEFAULT_CATEGORIES = [
   'ទាំងអស់',
@@ -30,7 +46,6 @@ export const DEFAULT_CATEGORIES = [
 export function extractInitialLetter(text: string): string {
   if (!text) return '';
   const trimmed = text.trim();
-  // Return first character
   return trimmed.charAt(0);
 }
 
@@ -38,7 +53,15 @@ export function formatKHR(amount: number): string {
   return Math.round(amount).toLocaleString('en-US') + ' ៛';
 }
 
-// Generate inline SVG food illustrations for reliable, offline-ready high-fidelity visuals
+// Generate unique IDs safe across devices
+export function generateId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+// Generate inline SVG food illustrations for reliable, offline-ready visuals
 export function createFoodPlaceholderSvg(name: string, category: string, color: string): string {
   const emoji =
     category.includes('បាយ') || category.includes('ឆា')
@@ -79,10 +102,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'បាយឆាសាច់គោ',
     category: 'បាយ និង ឆា',
     initialLetter: 'ប',
+    shortCode: 'បឆគ',
     image: createFoodPlaceholderSvg('បាយឆាសាច់គោ', 'បាយ និង ឆា', '#b45309'),
     costPrice: 8000,
     sellingPrice: 14000,
     createdAt: Date.now() - 86400000 * 5,
+    updatedAt: Date.now() - 86400000 * 5,
     available: true,
   },
   {
@@ -90,10 +115,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'អាម៉ុកត្រីស្លឹកចេក',
     category: 'ស៊ុប និង សម្ល',
     initialLetter: 'អ',
+    shortCode: 'អមត',
     image: createFoodPlaceholderSvg('អាម៉ុកត្រីស្លឹកចេក', 'ស៊ុប និង សម្ល', '#047857'),
     costPrice: 9000,
     sellingPrice: 16000,
     createdAt: Date.now() - 86400000 * 5,
+    updatedAt: Date.now() - 86400000 * 5,
     available: true,
   },
   {
@@ -101,10 +128,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'ឡុកឡាក់សាច់គោបារាំង',
     category: 'បាយ និង ឆា',
     initialLetter: 'ឡ',
+    shortCode: 'ឡឡ',
     image: createFoodPlaceholderSvg('ឡុកឡាក់សាច់គោបារាំង', 'បាយ និង ឆា', '#b91c1c'),
     costPrice: 10000,
     sellingPrice: 18000,
     createdAt: Date.now() - 86400000 * 4,
+    updatedAt: Date.now() - 86400000 * 4,
     available: true,
   },
   {
@@ -112,10 +141,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'សម្លម្ជូរគ្រឿងសាច់គោ',
     category: 'ស៊ុប និង សម្ល',
     initialLetter: 'ស',
+    shortCode: 'មជគ',
     image: createFoodPlaceholderSvg('សម្លម្ជូរគ្រឿងសាច់គោ', 'ស៊ុប និង សម្ល', '#c2410c'),
     costPrice: 8500,
     sellingPrice: 15000,
     createdAt: Date.now() - 86400000 * 4,
+    updatedAt: Date.now() - 86400000 * 4,
     available: true,
   },
   {
@@ -123,10 +154,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'សម្លកកូរសាច់ជ្រូក',
     category: 'ស៊ុប និង សម្ល',
     initialLetter: 'ស',
+    shortCode: 'កក',
     image: createFoodPlaceholderSvg('សម្លកកូរសាច់ជ្រូក', 'ស៊ុប និង សម្ល', '#15803d'),
     costPrice: 8000,
     sellingPrice: 15000,
     createdAt: Date.now() - 86400000 * 3,
+    updatedAt: Date.now() - 86400000 * 3,
     available: true,
   },
   {
@@ -134,10 +167,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'គុយទាវភ្នំពេញពិសេស',
     category: 'គុយទាវ និង មី',
     initialLetter: 'គ',
+    shortCode: 'គទ',
     image: createFoodPlaceholderSvg('គុយទាវភ្នំពេញពិសេស', 'គុយទាវ និង មី', '#0369a1'),
     costPrice: 6500,
     sellingPrice: 12000,
     createdAt: Date.now() - 86400000 * 3,
+    updatedAt: Date.now() - 86400000 * 3,
     available: true,
   },
   {
@@ -145,10 +180,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'មីឆាសាច់មាន់ពងទា',
     category: 'គុយទាវ និង មី',
     initialLetter: 'ម',
+    shortCode: 'មឆ',
     image: createFoodPlaceholderSvg('មីឆាសាច់មាន់ពងទា', 'គុយទាវ និង មី', '#d97706'),
     costPrice: 5500,
     sellingPrice: 10000,
     createdAt: Date.now() - 86400000 * 2,
+    updatedAt: Date.now() - 86400000 * 2,
     available: true,
   },
   {
@@ -156,10 +193,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'បាយសាច់ជ្រូកអាំងពងទា',
     category: 'បាយ និង ឆា',
     initialLetter: 'ប',
+    shortCode: 'បជ',
     image: createFoodPlaceholderSvg('បាយសាច់ជ្រូកអាំងពងទា', 'បាយ និង ឆា', '#a16207'),
     costPrice: 4000,
     sellingPrice: 8000,
     createdAt: Date.now() - 86400000 * 2,
+    updatedAt: Date.now() - 86400000 * 2,
     available: true,
   },
   {
@@ -167,10 +206,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'ឆាក្តៅសាច់មាន់ស្រែ',
     category: 'បាយ និង ឆា',
     initialLetter: 'ឆ',
+    shortCode: 'ឆក',
     image: createFoodPlaceholderSvg('ឆាក្តៅសាច់មាន់ស្រែ', 'បាយ និង ឆា', '#be123c'),
     costPrice: 8000,
     sellingPrice: 14000,
     createdAt: Date.now() - 86400000 * 1,
+    updatedAt: Date.now() - 86400000 * 1,
     available: true,
   },
   {
@@ -178,10 +219,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'កាហ្វេទឹកដោះគោទឹកកក',
     category: 'ភេសជ្ជៈ',
     initialLetter: 'ក',
+    shortCode: 'កហ',
     image: createFoodPlaceholderSvg('កាហ្វេទឹកដោះគោទឹកកក', 'ភេសជ្ជៈ', '#78350f'),
     costPrice: 2000,
     sellingPrice: 5000,
     createdAt: Date.now() - 86400000 * 1,
+    updatedAt: Date.now() - 86400000 * 1,
     available: true,
   },
   {
@@ -189,10 +232,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'តែក្រូចឆ្មារទឹកកក',
     category: 'ភេសជ្ជៈ',
     initialLetter: 'ត',
+    shortCode: 'តក',
     image: createFoodPlaceholderSvg('តែក្រូចឆ្មារទឹកកក', 'ភេសជ្ជៈ', '#ca8a04'),
     costPrice: 1800,
     sellingPrice: 4500,
     createdAt: Date.now() - 86400000 * 1,
+    updatedAt: Date.now() - 86400000 * 1,
     available: true,
   },
   {
@@ -200,10 +245,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'តែបៃតងទឹកដោះគោ',
     category: 'ភេសជ្ជៈ',
     initialLetter: 'ត',
+    shortCode: 'តប',
     image: createFoodPlaceholderSvg('តែបៃតងទឹកដោះគោ', 'ភេសជ្ជៈ', '#15803d'),
     costPrice: 2200,
     sellingPrice: 5000,
     createdAt: Date.now() - 86400000 * 1,
+    updatedAt: Date.now() - 86400000 * 1,
     available: true,
   },
   {
@@ -211,10 +258,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'ចេកខ្ទិះដូងក្រអូប',
     category: 'បង្អែម',
     initialLetter: 'ច',
+    shortCode: 'ចខ',
     image: createFoodPlaceholderSvg('ចេកខ្ទិះដូងក្រអូប', 'បង្អែម', '#eab308'),
     costPrice: 1500,
     sellingPrice: 3500,
     createdAt: Date.now() - 86400000 * 1,
+    updatedAt: Date.now() - 86400000 * 1,
     available: true,
   },
   {
@@ -222,10 +271,12 @@ export const INITIAL_FOOD_ITEMS: FoodItem[] = [
     name: 'បង្អែមបបរត្នោតគ្រាប់ឈូក',
     category: 'បង្អែម',
     initialLetter: 'ប',
+    shortCode: 'បត',
     image: createFoodPlaceholderSvg('បង្អែមបបរត្នោតគ្រាប់ឈូក', 'បង្អែម', '#854d0e'),
     costPrice: 2000,
     sellingPrice: 4000,
     createdAt: Date.now() - 86400000 * 1,
+    updatedAt: Date.now() - 86400000 * 1,
     available: true,
   },
 ];
@@ -236,9 +287,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
     id: 'rec-1',
     invoiceNo: 'INV-20261122-001',
     timestamp: Date.now() - 86400000 * 2 - 3600000 * 4,
-    tableNo: 'តុ ០១',
+    tableNo: 'តុ ១',
     items: [
       {
+        id: 'oi-seed-1',
         itemId: 'food-1',
         name: 'បាយឆាសាច់គោ',
         category: 'បាយ និង ឆា',
@@ -247,8 +299,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 8000,
         sellingPrice: 14000,
         quantity: 2,
+        status: 'served',
       },
       {
+        id: 'oi-seed-2',
         itemId: 'food-10',
         name: 'កាហ្វេទឹកដោះគោទឹកកក',
         category: 'ភេសជ្ជៈ',
@@ -257,22 +311,27 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 2000,
         sellingPrice: 5000,
         quantity: 2,
+        status: 'served',
       },
     ],
+    subtotalAmount: 38000,
+    discountAmount: 0,
     totalAmount: 38000,
     totalCost: 20000,
     totalProfit: 18000,
     cashReceived: 40000,
     changeAmount: 2000,
     paymentMethod: 'cash',
+    updatedAt: Date.now() - 86400000 * 2 - 3600000 * 4,
   },
   {
     id: 'rec-2',
     invoiceNo: 'INV-20261122-002',
     timestamp: Date.now() - 86400000 * 2 - 3600000 * 2,
-    tableNo: 'តុ ០៣',
+    tableNo: 'តុ ៣',
     items: [
       {
+        id: 'oi-seed-3',
         itemId: 'food-3',
         name: 'ឡុកឡាក់សាច់គោបារាំង',
         category: 'បាយ និង ឆា',
@@ -281,8 +340,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 10000,
         sellingPrice: 18000,
         quantity: 1,
+        status: 'served',
       },
       {
+        id: 'oi-seed-4',
         itemId: 'food-2',
         name: 'អាម៉ុកត្រីស្លឹកចេក',
         category: 'ស៊ុប និង សម្ល',
@@ -291,8 +352,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 9000,
         sellingPrice: 16000,
         quantity: 1,
+        status: 'served',
       },
       {
+        id: 'oi-seed-5',
         itemId: 'food-11',
         name: 'តែក្រូចឆ្មារទឹកកក',
         category: 'ភេសជ្ជៈ',
@@ -301,22 +364,27 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 1800,
         sellingPrice: 4500,
         quantity: 2,
+        status: 'served',
       },
     ],
+    subtotalAmount: 43000,
+    discountAmount: 0,
     totalAmount: 43000,
     totalCost: 22600,
     totalProfit: 20400,
     cashReceived: 43000,
     changeAmount: 0,
     paymentMethod: 'khqr',
+    updatedAt: Date.now() - 86400000 * 2 - 3600000 * 2,
   },
   {
     id: 'rec-3',
     invoiceNo: 'INV-20261123-001',
     timestamp: Date.now() - 86400000 - 3600000 * 5,
-    tableNo: 'តុ ០២',
+    tableNo: 'តុ ២',
     items: [
       {
+        id: 'oi-seed-6',
         itemId: 'food-6',
         name: 'គុយទាវភ្នំពេញពិសេស',
         category: 'គុយទាវ និង មី',
@@ -325,8 +393,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 6500,
         sellingPrice: 12000,
         quantity: 3,
+        status: 'served',
       },
       {
+        id: 'oi-seed-7',
         itemId: 'food-10',
         name: 'កាហ្វេទឹកដោះគោទឹកកក',
         category: 'ភេសជ្ជៈ',
@@ -335,22 +405,27 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 2000,
         sellingPrice: 5000,
         quantity: 3,
+        status: 'served',
       },
     ],
+    subtotalAmount: 51000,
+    discountAmount: 0,
     totalAmount: 51000,
     totalCost: 25500,
     totalProfit: 25500,
     cashReceived: 60000,
     changeAmount: 9000,
     paymentMethod: 'cash',
+    updatedAt: Date.now() - 86400000 - 3600000 * 5,
   },
   {
     id: 'rec-4',
     invoiceNo: 'INV-20261123-002',
     timestamp: Date.now() - 86400000 - 3600000 * 1,
-    tableNo: 'ខ្ចប់',
+    tableNo: 'តុ ៤',
     items: [
       {
+        id: 'oi-seed-8',
         itemId: 'food-4',
         name: 'សម្លម្ជូរគ្រឿងសាច់គោ',
         category: 'ស៊ុប និង សម្ល',
@@ -359,8 +434,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 8500,
         sellingPrice: 15000,
         quantity: 2,
+        status: 'served',
       },
       {
+        id: 'oi-seed-9',
         itemId: 'food-8',
         name: 'បាយសាច់ជ្រូកអាំងពងទា',
         category: 'បាយ និង ឆា',
@@ -369,8 +446,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 4000,
         sellingPrice: 8000,
         quantity: 2,
+        status: 'served',
       },
       {
+        id: 'oi-seed-10',
         itemId: 'food-13',
         name: 'ចេកខ្ទិះដូងក្រអូប',
         category: 'បង្អែម',
@@ -379,22 +458,27 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 1500,
         sellingPrice: 3500,
         quantity: 2,
+        status: 'served',
       },
     ],
+    subtotalAmount: 53000,
+    discountAmount: 0,
     totalAmount: 53000,
     totalCost: 28000,
     totalProfit: 25000,
     cashReceived: 53000,
     changeAmount: 0,
     paymentMethod: 'khqr',
+    updatedAt: Date.now() - 86400000 - 3600000 * 1,
   },
   {
     id: 'rec-5',
     invoiceNo: 'INV-20261124-001',
     timestamp: Date.now() - 3600000 * 2,
-    tableNo: 'តុ ០៥',
+    tableNo: 'តុ ៥',
     items: [
       {
+        id: 'oi-seed-11',
         itemId: 'food-1',
         name: 'បាយឆាសាច់គោ',
         category: 'បាយ និង ឆា',
@@ -403,8 +487,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 8000,
         sellingPrice: 14000,
         quantity: 1,
+        status: 'served',
       },
       {
+        id: 'oi-seed-12',
         itemId: 'food-9',
         name: 'ឆាក្តៅសាច់មាន់ស្រែ',
         category: 'បាយ និង ឆា',
@@ -413,8 +499,10 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 8000,
         sellingPrice: 14000,
         quantity: 1,
+        status: 'served',
       },
       {
+        id: 'oi-seed-13',
         itemId: 'food-12',
         name: 'តែបៃតងទឹកដោះគោ',
         category: 'ភេសជ្ជៈ',
@@ -423,13 +511,17 @@ export const INITIAL_SALES_RECEIPTS: SaleReceipt[] = [
         costPrice: 2200,
         sellingPrice: 5000,
         quantity: 2,
+        status: 'served',
       },
     ],
+    subtotalAmount: 38000,
+    discountAmount: 0,
     totalAmount: 38000,
     totalCost: 20400,
     totalProfit: 17600,
     cashReceived: 40000,
     changeAmount: 2000,
     paymentMethod: 'cash',
+    updatedAt: Date.now() - 3600000 * 2,
   },
 ];

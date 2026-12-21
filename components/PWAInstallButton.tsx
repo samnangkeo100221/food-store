@@ -99,7 +99,7 @@ export default function PWAInstallButton() {
 
   if (justInstalled) {
     return (
-      <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-xs font-bold shadow-sm animate-fade-in">
+      <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/40 text-xs font-bold shadow-sm animate-fade-in">
         <Check className="w-4 h-4" />
         <span>ដំឡើងជោគជ័យ!</span>
       </div>
@@ -121,34 +121,34 @@ export default function PWAInstallButton() {
 
       {/* iOS Safari Guide Modal */}
       {showIOSGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="relative w-full max-w-sm rounded-2xl bg-neutral-900 border border-neutral-700 p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-neutral-800 pb-2.5">
-              <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 dark:bg-black/80 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="relative w-full max-w-sm rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-700 p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-stone-200 dark:border-neutral-800 pb-2.5">
+              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-sm">
                 <Smartphone className="w-5 h-5" />
                 <span>ដំឡើងលើ iPhone / iPad</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="text-neutral-400 hover:text-neutral-200 p-1"
+                className="text-stone-500 dark:text-neutral-400 hover:text-stone-900 dark:hover:text-neutral-200 p-1"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs text-neutral-300">
-              <p className="font-semibold text-neutral-200">
+            <div className="space-y-3 text-xs text-stone-700 dark:text-neutral-300">
+              <p className="font-semibold text-stone-900 dark:text-neutral-200">
                 ដើម្បីដំឡើងកម្មវិធីនេះលើទូរស័ព្ទ iPhone/iPad ដោយគ្មាន App Store:
               </p>
-              <div className="flex items-start gap-2.5 p-2.5 bg-neutral-850 rounded-xl border border-neutral-800">
-                <Share2 className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2.5 p-2.5 bg-stone-50 dark:bg-neutral-850 rounded-xl border border-stone-200 dark:border-neutral-800">
+                <Share2 className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span>
                   <strong>ជំហានទី ១:</strong> ចុចប៊ូតុង <strong>Share</strong> នៅរបារខាងក្រោមក្នុងកម្មវិធី Safari
                 </span>
               </div>
-              <div className="flex items-start gap-2.5 p-2.5 bg-neutral-850 rounded-xl border border-neutral-800">
-                <PlusSquare className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2.5 p-2.5 bg-stone-50 dark:bg-neutral-850 rounded-xl border border-stone-200 dark:border-neutral-800">
+                <PlusSquare className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span>
                   <strong>ជំហានទី ២:</strong> អូសចុះក្រោម រួចចុចយក <strong>Add to Home Screen</strong> (បន្ថែមទៅអេក្រង់ដើម)
                 </span>
@@ -158,7 +158,7 @@ export default function PWAInstallButton() {
             <button
               type="button"
               onClick={() => setShowIOSGuide(false)}
-              className="w-full py-2.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-xs font-bold transition-colors"
+              className="w-full py-2.5 rounded-xl bg-stone-100 dark:bg-neutral-800 hover:bg-stone-200 dark:hover:bg-neutral-700 text-stone-800 dark:text-neutral-200 text-xs font-bold transition-colors"
             >
               យល់ព្រម
             </button>
