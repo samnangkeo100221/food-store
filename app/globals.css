@@ -398,6 +398,105 @@ html.theme-aura {
   transform: scale(0.98);
 }
 
+/* Occupied table cards: gentle breathing sway, radiant glow & soft shimmer sweep */
+@keyframes tableCardSway {
+  0%, 100% {
+    transform: rotate(-0.85deg) translateY(0);
+  }
+  50% {
+    transform: rotate(0.85deg) translateY(-1.5px);
+  }
+}
+
+@keyframes tableCardGlow {
+  0%, 100% {
+    box-shadow: 0 2px 10px -2px var(--t-amber-soft), 0 0 0 1px var(--t-amber-border);
+  }
+  50% {
+    box-shadow: 0 4px 18px 0 var(--t-amber-border), 0 0 12px 1px var(--t-amber-soft);
+  }
+}
+
+@keyframes tableCardShimmer {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.75;
+  }
+  42% {
+    transform: translateX(260%) skewX(-22deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.table-card-occupied {
+  position: relative;
+  overflow: hidden;
+  transform-origin: center center;
+  animation:
+    tableCardSway 4.2s ease-in-out infinite,
+    tableCardGlow 3.2s ease-in-out infinite;
+}
+
+.table-card-occupied::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    transparent 100%
+  );
+  animation: tableCardShimmer 4.6s ease-in-out infinite;
+}
+
+.table-card-occupied-selected {
+  position: relative;
+  overflow: hidden;
+  transform-origin: center center;
+  animation: tableCardSway 4.6s ease-in-out infinite;
+}
+
+.table-card-occupied-selected::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.42) 50%,
+    transparent 100%
+  );
+  animation: tableCardShimmer 4.2s ease-in-out infinite;
+}
+
+.table-card-occupied:hover,
+.table-card-occupied:active,
+.table-card-occupied-selected:hover,
+.table-card-occupied-selected:active {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .table-card-occupied,
+  .table-card-occupied-selected,
+  .table-card-occupied::after,
+  .table-card-occupied-selected::after {
+    animation: none !important;
+  }
+}
+
 .theme-nested-card {
   background-color: var(--t-surface-nested);
   border-color: var(--t-border-nested);

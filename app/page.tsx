@@ -18,6 +18,7 @@ import FoodManagementView from '@/components/FoodManagementView';
 import ReportsView from '@/components/ReportsView';
 import ReceiptModal from '@/components/ReceiptModal';
 import SettingsModal from '@/components/SettingsModal';
+import type { TransferResult } from '@/components/SupabaseTransferSection';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import LoginScreen from '@/components/LoginScreen';
 import OwnerOverview from '@/components/OwnerOverview';
@@ -54,6 +55,15 @@ import {
   sanitizeReceipt,
   sanitizeTableName,
 } from '@/lib/pos-validation';
+import { mergeOrderItems } from '@/lib/table-operations';
+import {
+  DEFAULT_FOOD_CATEGORIES,
+  addFoodCategory,
+  loadFoodCategories,
+  removeFoodCategory,
+  renameFoodCategory,
+  saveFoodCategories,
+} from '@/lib/food-categories';
 import { CheckCircle2, LayoutDashboard, Loader2, Power, Store } from 'lucide-react';
 
 interface BackupPayload {
@@ -68,8 +78,15 @@ interface BackupPayload {
 type PendingAppAction =
   | { type: 'close-app' }
   | { type: 'push-mirror' }
+  | { type: 'push-merge' }
   | { type: 'pull-mirror' }
-  | { type: 'restore-backup'; backup: BackupPayload };
+  | { type: 'restore-backup'; backup: BackupPayload }
+  | {
+      type: 'transfer-backup-supabase';
+      backup: BackupPayload;
+      mode: 'merge' | 'mirror';
+      fileName: string;
+    };
 
 function branchStorageKeys(branchId: BranchId) {
   return {
@@ -193,6 +210,7 @@ export default function HomePage() {
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+  const [lastTransferResult, setLastTransferResult] = useState<TransferResult | null>(null);
   const [pendingAppAction, setPendingAppAction] = useState<PendingAppAction | null>(null);
   const [closedMessage, setClosedMessage] = useState<string | null>(null);
   const cloudConfiguredRef = useRef(false);
@@ -202,6 +220,7 @@ export default function HomePage() {
   const [tablesList, setTablesList] = useState<string[]>([]);
   const [activeTable, setActiveTable] = useState<string>('');
   const [foodItems, setFoodItems] = useState<FoodItem[]>([]);
+  const [foodCategories, setFoodCategories] = useState<string[]>(DEFAULT_FOOD_CATEGORIES);
   const [ordersByTable, setOrdersByTable] = useState<Record<string, OrderItem[]>>({});
   const [salesReceipts, setSalesReceipts] = useState<SaleReceipt[]>([]);
   const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
@@ -256,6 +275,7 @@ export default function HomePage() {
     setTablesList(local.tablesList);
     setActiveTable(local.tablesList[0] || '');
     setFoodItems(local.foodItems);
+    setFoodCategories(loadFoodCategories(branchId, local.foodItems));
     setOrdersByTable(local.ordersByTable);
     setSalesReceipts(local.salesReceipts);
     setExpenses(local.expenses);
@@ -557,7 +577,25 @@ export default function HomePage() {
     }
   };
 
-  const executePushMirror = async (): Promise<{ ok: boolean; summary: string }> => {
+  const formatTransferError = (code?: string, fallback?: string): string => {
+    if (code === 'not_configured') {
+      return 'មិនទាន់បានកំណត់ SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY នៅលើ Server ទេ។';
+    }
+    if (code === 'schema_missing') {
+      return 'នៅខ្វះតារាងក្នុង Supabase — សូមចម្លង SQL Schema ទៅ Run ក្នុង SQL Editor។';
+    }
+    if (code === 'auth_error') {
+      return 'Supabase បដិសេធសិទ្ធិ — សូមពិនិត្យ SUPABASE_SERVICE_ROLE_KEY និង GRANT ក្នុង SQL។';
+    }
+    return fallback || 'បញ្ជូនទិន្នន័យទៅ Supabase មិនជោគជ័យទេ។';
+  };
+
+  const executePushSnapshot = async (
+    payload: BackupPayload,
+    mode: 'merge' | 'mirror',
+    source: 'local' | 'backup',
+    nowTs = Date.now()
+  ): Promise<{ ok: boolean; summary: string }> => {
     if (!activeBranch) {
       return { ok: true, summary: 'ទិន្នន័យត្រូវបានរក្សាទុករួចរាល់។' };
     }
@@ -567,42 +605,95 @@ export default function HomePage() {
       const res = await cloudPushSnapshot(
         activeBranch,
         {
-          tablesList,
-          foodItems,
-          ordersByTable,
-          salesReceipts,
-          expenses,
+          tablesList: payload.tablesList,
+          foodItems: payload.foodItems,
+          ordersByTable: payload.ordersByTable,
+          salesReceipts: payload.salesReceipts,
+          expenses: payload.expenses || [],
         },
-        'mirror'
+        mode
       );
       if (res.ok) {
-        clearOfflineQueue(activeBranch);
-        setPendingSyncCount(0);
-        setLastSyncedAt(res.syncedAt || Date.now());
+        if (source === 'local') {
+          clearOfflineQueue(activeBranch);
+          setPendingSyncCount(0);
+        }
+        const syncedAt = res.syncedAt || nowTs;
+        setLastSyncedAt(syncedAt);
+        const counts = {
+          tables: res.counts?.tables ?? payload.tablesList.length,
+          foods: res.counts?.foods ?? payload.foodItems.length,
+          orders: res.counts?.orders ?? Object.keys(payload.ordersByTable).length,
+          receipts: res.counts?.receipts ?? payload.salesReceipts.length,
+          expenses: res.counts?.expenses ?? (payload.expenses || []).length,
+        };
+        const deleted = {
+          tables: res.deleted?.tables || 0,
+          foods: res.deleted?.foods || 0,
+          orders: res.deleted?.orders || 0,
+          receipts: res.deleted?.receipts || 0,
+          expenses: res.deleted?.expenses || 0,
+        };
         const totalDeleted =
-          (res.deleted?.tables || 0) +
-          (res.deleted?.foods || 0) +
-          (res.deleted?.orders || 0) +
-          (res.deleted?.receipts || 0) +
-          (res.deleted?.expenses || 0);
+          deleted.tables + deleted.foods + deleted.orders + deleted.receipts + deleted.expenses;
+        const sourceLabel = source === 'backup' ? 'Backup (.json)' : activeBranchLabel;
+        const modeLabel = mode === 'merge' ? 'Merge' : 'Mirror';
         const summary =
           totalDeleted > 0
-            ? `បានរក្សាទុក ${activeBranchLabel} → Supabase រួចរាល់ (គ្មានស្ទួន, បានលុបចាស់ ${totalDeleted} ជួរ)!`
-            : `បានរក្សាទុក ${activeBranchLabel} → Supabase រួចរាល់ (គ្មានស្ទួន)!`;
+            ? `បានផ្ទេរ ${sourceLabel} → Supabase (${modeLabel}) រួចរាល់ (បានលុបជួរចាស់ ${totalDeleted})!`
+            : `បានផ្ទេរ ${sourceLabel} → Supabase (${modeLabel}) រួចរាល់!`;
         setSyncFeedback(summary);
+        setLastTransferResult({
+          ok: true,
+          mode,
+          source,
+          message: summary,
+          counts,
+          deleted,
+          at: syncedAt,
+        });
         return { ok: true, summary };
       }
-      const errMsg = res.error || 'បញ្ជូនទិន្នន័យទៅ Supabase មិនជោគជ័យទេ។';
+      const errMsg = formatTransferError(res.code, res.error);
       setSyncFeedback(errMsg);
+      setLastTransferResult({
+        ok: false,
+        mode,
+        source,
+        code: res.code,
+        message: errMsg,
+        at: nowTs,
+      });
       return { ok: false, summary: errMsg };
     } catch {
       const errMsg = 'មានបញ្ហាពេលភ្ជាប់ទៅ Supabase។';
       setSyncFeedback(errMsg);
+      setLastTransferResult({
+        ok: false,
+        mode,
+        source,
+        message: errMsg,
+        at: nowTs,
+      });
       return { ok: false, summary: errMsg };
     } finally {
       setIsSyncing(false);
     }
   };
+
+  const executePushMirror = () =>
+    executePushSnapshot(
+      { tablesList, foodItems, ordersByTable, salesReceipts, expenses },
+      'mirror',
+      'local'
+    );
+
+  const executePushMerge = () =>
+    executePushSnapshot(
+      { tablesList, foodItems, ordersByTable, salesReceipts, expenses },
+      'merge',
+      'local'
+    );
 
   const handleExportBackup = () => {
     if (!activeBranch) {
@@ -719,6 +810,94 @@ export default function HomePage() {
     }
   };
 
+  const handleSelectBackupForSupabase = async (file: File, mode: 'merge' | 'mirror') => {
+    if (!activeBranch) return;
+    setLastTransferResult(null);
+    try {
+      const text = await file.text();
+      const raw = JSON.parse(text) as Record<string, unknown>;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        setLastTransferResult({
+          ok: false,
+          mode,
+          source: 'backup',
+          message: 'ឯកសារ Backup (.json) មិនត្រឹមត្រូវទេ។',
+          at: Date.now(),
+        });
+        return;
+      }
+      if (
+        typeof raw.branchId === 'string' &&
+        (raw.branchId === 'shop2' || raw.branchId === 'shop3') &&
+        raw.branchId !== activeBranch
+      ) {
+        setLastTransferResult({
+          ok: false,
+          mode,
+          source: 'backup',
+          message: `ឯកសារនេះជារបស់ "${raw.branchId}" មិនអាចផ្ទេរចូល "${activeBranch}" បានទេ (ការពារច្រឡំសាខា)។`,
+          at: Date.now(),
+        });
+        return;
+      }
+      const cleanTables = Array.isArray(raw.tablesList)
+        ? Array.from(
+            new Set(
+              raw.tablesList
+                .map((t) => sanitizeTableName(t))
+                .filter((t): t is string => t !== null)
+            )
+          )
+        : [];
+      const foodsRaw = (Array.isArray(raw.foodItems) ? raw.foodItems : [])
+        .map((f) => sanitizeFoodItem(f))
+        .filter((f): f is FoodItem => f !== null);
+      const uniqueFoods = Array.from(new Map(foodsRaw.map((f) => [f.id, f])).values());
+
+      const receiptsRaw = (Array.isArray(raw.salesReceipts) ? raw.salesReceipts : [])
+        .map((r) => sanitizeReceipt(r))
+        .filter((r): r is SaleReceipt => r !== null);
+      const uniqueReceipts = Array.from(new Map(receiptsRaw.map((r) => [r.id, r])).values());
+
+      const expensesRaw = (Array.isArray(raw.expenses) ? raw.expenses : [])
+        .map((ex) => sanitizeExpense(ex))
+        .filter((ex): ex is ExpenseItem => ex !== null);
+      const uniqueExpenses = Array.from(new Map(expensesRaw.map((ex) => [ex.id, ex])).values());
+
+      const cleanOrders: Record<string, OrderItem[]> = {};
+      if (raw.ordersByTable && typeof raw.ordersByTable === 'object' && !Array.isArray(raw.ordersByTable)) {
+        Object.entries(raw.ordersByTable as Record<string, unknown>).forEach(([tbl, items]) => {
+          const cleanName = sanitizeTableName(tbl);
+          if (cleanName) {
+            cleanOrders[cleanName] = sanitizeOrderItems(items);
+          }
+        });
+      }
+
+      setPendingAppAction({
+        type: 'transfer-backup-supabase',
+        mode,
+        fileName: file.name,
+        backup: {
+          tablesList: cleanTables,
+          foodItems: uniqueFoods,
+          ordersByTable: cleanOrders,
+          salesReceipts: uniqueReceipts,
+          expenses: uniqueExpenses,
+          exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : undefined,
+        },
+      });
+    } catch {
+      setLastTransferResult({
+        ok: false,
+        mode,
+        source: 'backup',
+        message: 'មិនអាចអានឯកសារ .json បានទេ។ សូមជ្រើសរើសឯកសារ Backup ត្រឹមត្រូវ។',
+        at: Date.now(),
+      });
+    }
+  };
+
   const handleRestoreBackup = async (backup: BackupPayload, nowTs: number) => {
     if (!activeBranch) return;
     const keys = branchStorageKeys(activeBranch);
@@ -775,6 +954,14 @@ export default function HomePage() {
 
     if (action.type === 'push-mirror') {
       await executePushMirror();
+      return;
+    }
+    if (action.type === 'push-merge') {
+      await executePushMerge();
+      return;
+    }
+    if (action.type === 'transfer-backup-supabase') {
+      await executePushSnapshot(action.backup, action.mode, 'backup', nowTs);
       return;
     }
     if (action.type === 'pull-mirror') {
@@ -987,6 +1174,64 @@ export default function HomePage() {
     }
   };
 
+  const syncUpdatedFoodsBatch = (branchId: BranchId, updatedFoods: FoodItem[]) => {
+    if (updatedFoods.length === 0) return;
+    lastMutationAtRef.current = Date.now();
+    updatedFoods.forEach((item) => {
+      if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+        void cloudSaveFood(branchId, item).then((ok) => {
+          if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item }));
+        });
+      } else {
+        setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item }));
+      }
+    });
+  };
+
+  const handleAddCategory = (rawName: string): { ok: boolean; error?: string } => {
+    const res = addFoodCategory(foodCategories, rawName);
+    if (!res.ok) return { ok: false, error: res.error };
+    setFoodCategories(res.categories);
+    if (activeBranch) saveFoodCategories(activeBranch, res.categories);
+    return { ok: true };
+  };
+
+  const handleRenameCategory = (
+    oldName: string,
+    rawNewName: string
+  ): { ok: boolean; error?: string } => {
+    const res = renameFoodCategory(foodCategories, foodItems, oldName, rawNewName);
+    if (!res.ok) return { ok: false, error: res.error };
+    setFoodCategories(res.categories);
+    if (activeBranch) saveFoodCategories(activeBranch, res.categories);
+
+    if (res.updatedFoods && res.updatedFoods.length > 0) {
+      const updatedMap = new Map(res.updatedFoods.map((item) => [item.id, item]));
+      const nextFoods = foodItems.map((item) => updatedMap.get(item.id) || item);
+      handleUpdateFoodItems(nextFoods);
+      if (activeBranch) syncUpdatedFoodsBatch(activeBranch, res.updatedFoods);
+    }
+    return { ok: true };
+  };
+
+  const handleDeleteCategory = (
+    targetName: string,
+    preferredFallback?: string
+  ): { ok: boolean; error?: string } => {
+    const res = removeFoodCategory(foodCategories, foodItems, targetName, preferredFallback);
+    if (!res.ok) return { ok: false, error: res.error };
+    setFoodCategories(res.categories);
+    if (activeBranch) saveFoodCategories(activeBranch, res.categories);
+
+    if (res.updatedFoods && res.updatedFoods.length > 0) {
+      const updatedMap = new Map(res.updatedFoods.map((item) => [item.id, item]));
+      const nextFoods = foodItems.map((item) => updatedMap.get(item.id) || item);
+      handleUpdateFoodItems(nextFoods);
+      if (activeBranch) syncUpdatedFoodsBatch(activeBranch, res.updatedFoods);
+    }
+    return { ok: true };
+  };
+
   const handleUpdateTableOrder = (table: string, newItems: OrderItem[]) => {
     if (!activeBranch) return;
     const branchId = activeBranch;
@@ -1065,6 +1310,52 @@ export default function HomePage() {
         enqueueOfflineOp(branchId, { type: 'transfer-order', sourceTable, targetTable })
       );
     }
+  };
+
+  const handleMergeTables = (sourceTables: string[], targetTable: string) => {
+    if (!activeBranch || !targetTable) return;
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
+    const uniqueSources = Array.from(new Set(sourceTables)).filter(
+      (tbl) => tbl && tbl !== targetTable && (ordersByTable[tbl]?.length || 0) > 0
+    );
+    if (uniqueSources.length === 0) return;
+
+    const existingTarget = ordersByTable[targetTable] || [];
+    const sourceLists = uniqueSources.map((tbl) => ordersByTable[tbl] || []);
+    const mergedItems = mergeOrderItems(existingTarget, sourceLists);
+
+    setOrdersByTable((prev) => {
+      const next = { ...prev, [targetTable]: mergedItems };
+      uniqueSources.forEach((src) => {
+        next[src] = [];
+      });
+      try {
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    if (!tablesList.includes(targetTable)) {
+      saveTablesList([...tablesList, targetTable]);
+    }
+    setActiveTable(targetTable);
+    lastMutationAtRef.current = Date.now();
+
+    const syncOrder = (tableName: string, items: OrderItem[]) => {
+      if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+        void cloudSaveTableOrder(branchId, tableName, items).then((ok) => {
+          if (!ok) {
+            setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-order', tableName, items }));
+          }
+        });
+      } else {
+        setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-order', tableName, items }));
+      }
+    };
+
+    syncOrder(targetTable, mergedItems);
+    uniqueSources.forEach((src) => syncOrder(src, []));
   };
 
   const handleCompleteSale = (receipt: SaleReceipt) => {
@@ -1266,6 +1557,15 @@ export default function HomePage() {
         </div>
       )}
 
+      {/* Inline Non-Overlapping Sync Banner (never floats over buttons or modals) */}
+      {activeBranch && pendingSyncCount > 0 && (
+        <OfflineIndicator
+          pendingCount={pendingSyncCount}
+          isFlushing={isFlushingQueue}
+          onRetrySync={() => void flushBranchQueue(activeBranch)}
+        />
+      )}
+
       {/* Main View Area */}
       <main className="flex-1 pb-24">
         {currentAccount.role === 'owner' && ownerView === 'overview' ? (
@@ -1285,6 +1585,7 @@ export default function HomePage() {
             {currentView === 'pos' && (
               <POSView
                 foodItems={foodItems}
+                categoriesList={foodCategories}
                 ordersByTable={ordersByTable}
                 tablesList={tablesList}
                 activeTable={activeTable}
@@ -1294,13 +1595,19 @@ export default function HomePage() {
                 onRenameTable={handleRenameTable}
                 onUpdateTableOrder={handleUpdateTableOrder}
                 onTransferTableOrder={handleTransferTableOrder}
+                onMergeTables={handleMergeTables}
                 onCompleteSale={handleCompleteSale}
+                salesReceipts={salesReceipts}
               />
             )}
 
             {currentView === 'food' && (
               <FoodManagementView
                 foodItems={foodItems}
+                categoriesList={foodCategories}
+                onAddCategory={handleAddCategory}
+                onRenameCategory={handleRenameCategory}
+                onDeleteCategory={handleDeleteCategory}
                 onAddFood={handleAddFood}
                 onUpdateFood={handleUpdateFood}
                 onDeleteFood={handleDeleteFood}
@@ -1365,16 +1672,21 @@ export default function HomePage() {
         pendingSyncCount={pendingSyncCount}
         isFlushingQueue={isFlushingQueue}
         onRetryQueue={activeBranch ? () => void flushBranchQueue(activeBranch) : undefined}
+        localCounts={{
+          tables: tablesList.length,
+          foods: foodItems.length,
+          orders: occupiedTableCount,
+          receipts: salesReceipts.length,
+          expenses: expenses.length,
+        }}
+        lastTransferResult={lastTransferResult}
+        onTransferLocalToSupabase={
+          activeBranch
+            ? (mode) => setPendingAppAction({ type: mode === 'merge' ? 'push-merge' : 'push-mirror' })
+            : undefined
+        }
+        onTransferBackupToSupabase={activeBranch ? handleSelectBackupForSupabase : undefined}
       />
-
-      {/* Offline / Pending Sync Queue Indicator (shown when activeBranch has queued ops) */}
-      {activeBranch && pendingSyncCount > 0 && (
-        <OfflineIndicator
-          pendingCount={pendingSyncCount}
-          isFlushing={isFlushingQueue}
-          onRetrySync={() => void flushBranchQueue(activeBranch)}
-        />
-      )}
 
       {/* Checkout Receipt Modal */}
       <ReceiptModal
@@ -1390,7 +1702,11 @@ export default function HomePage() {
           pendingAppAction?.type === 'close-app'
             ? 'បញ្ជាក់ការបិទកម្មវិធី'
             : pendingAppAction?.type === 'push-mirror'
-            ? `បញ្ជាក់ Local → Supabase (${activeBranchLabel})`
+            ? `បញ្ជាក់ Local → Supabase (Mirror · ${activeBranchLabel})`
+            : pendingAppAction?.type === 'push-merge'
+            ? `បញ្ជាក់ Local → Supabase (Merge · ${activeBranchLabel})`
+            : pendingAppAction?.type === 'transfer-backup-supabase'
+            ? `បញ្ជាក់ផ្ទេរ .json → Supabase (${pendingAppAction.mode === 'merge' ? 'Merge' : 'Mirror'})`
             : pendingAppAction?.type === 'pull-mirror'
             ? `បញ្ជាក់ Supabase → Local (${activeBranchLabel})`
             : `បញ្ជាក់ការស្ដារ Backup (${activeBranchLabel})`
@@ -1399,7 +1715,11 @@ export default function HomePage() {
           pendingAppAction?.type === 'close-app'
             ? `តើលោកអ្នកពិតជាចង់បិទកម្មវិធី ហើយរក្សាទុកទិន្នន័យចុងក្រោយរបស់ "${activeBranchLabel || currentAccount.displayName}" ទៅ Supabase មែនទេ?`
             : pendingAppAction?.type === 'push-mirror'
-            ? `តើលោកអ្នកចង់រក្សាទុកទិន្នន័យ Local របស់ "${activeBranchLabel}" ទៅ Supabase មែនទេ?`
+            ? `តើលោកអ្នកចង់ជំនួសទិន្នន័យ Supabase របស់ "${activeBranchLabel}" ឱ្យដូច Local ទាំងស្រុងមែនទេ?`
+            : pendingAppAction?.type === 'push-merge'
+            ? `តើលោកអ្នកចង់ផ្ទេរ និងរួមបញ្ចូលទិន្នន័យ Local របស់ "${activeBranchLabel}" ទៅ Supabase មែនទេ?`
+            : pendingAppAction?.type === 'transfer-backup-supabase'
+            ? `ឯកសារ "${pendingAppAction.fileName}"៖ តុ ${pendingAppAction.backup.tablesList.length}, មុខម្ហូប ${pendingAppAction.backup.foodItems.length}, វិក្កយបត្រ ${pendingAppAction.backup.salesReceipts.length}, ចំណាយ ${(pendingAppAction.backup.expenses || []).length}។ ផ្ទេរចូល "${activeBranchLabel}" លើ Supabase មែនទេ?`
             : pendingAppAction?.type === 'pull-mirror'
             ? `តើលោកអ្នកចង់ទាញយកទិន្នន័យពី Supabase មកជំនួសទិន្នន័យ Local របស់ "${activeBranchLabel}" មែនទេ?`
             : pendingAppAction?.type === 'restore-backup'
@@ -1409,6 +1729,12 @@ export default function HomePage() {
         warningText={
           pendingAppAction?.type === 'close-app' || pendingAppAction?.type === 'push-mirror'
             ? 'មិនស្ទួនទិន្នន័យ៖ ID ដូចគ្នានឹងត្រូវអាប់ដេត ហើយទិន្នន័យដែលបានលុបនៅ Local នឹងត្រូវលុបចេញពី Supabase ដូចគ្នា (មិនប៉ះពាល់ហាងផ្សេង)។'
+            : pendingAppAction?.type === 'push-merge'
+            ? 'របៀប Merge មានសុវត្ថិភាព៖ បន្ថែម និងអាប់ដេតទិន្នន័យដោយមិនលុបទិន្នន័យចាស់ៗក្នុង Supabase ឡើយ។'
+            : pendingAppAction?.type === 'transfer-backup-supabase'
+            ? pendingAppAction.mode === 'merge'
+              ? 'របៀប Merge៖ បញ្ជូនទិន្នន័យពីឯកសារ .json ទៅ Supabase ដោយមិនលុបទិន្នន័យចាស់ៗឡើយ។'
+              : 'ប្រយ័ត្ន (Mirror)៖ ជួរទិន្នន័យក្នុង Supabase ដែលមិនមានក្នុងឯកសារ .json នេះនឹងត្រូវលុបចេញ។'
             : pendingAppAction?.type === 'pull-mirror'
             ? 'មិនស្ទួនទិន្នន័យ៖ ទិន្នន័យក្នុង Local របស់ហាងនេះនឹងត្រូវអាប់ដេត និងលុបឲ្យដូច Supabase ទាំងស្រុង។'
             : 'ទិន្នន័យបច្ចុប្បន្នរបស់ហាងនេះ (និង Supabase បើបានភ្ជាប់) នឹងត្រូវជំនួសដោយឯកសារ Backup នេះ។'
@@ -1417,13 +1743,23 @@ export default function HomePage() {
           pendingAppAction?.type === 'close-app'
             ? 'រក្សាទុក & បិទកម្មវិធី'
             : pendingAppAction?.type === 'push-mirror'
-            ? 'យល់ព្រម រក្សាទុកទៅ Cloud'
+            ? 'យល់ព្រម រក្សាទុក (Mirror)'
+            : pendingAppAction?.type === 'push-merge'
+            ? 'យល់ព្រម ផ្ទេរ (Merge)'
+            : pendingAppAction?.type === 'transfer-backup-supabase'
+            ? 'យល់ព្រម ផ្ទេរទៅ Supabase'
             : pendingAppAction?.type === 'pull-mirror'
             ? 'យល់ព្រម ទាញយកមក Local'
             : 'យល់ព្រម ស្ដារទិន្នន័យ'
         }
         cancelLabel="បោះបង់"
-        variant={pendingAppAction?.type === 'close-app' ? 'danger' : 'warning'}
+        variant={
+          pendingAppAction?.type === 'close-app'
+            ? 'danger'
+            : pendingAppAction?.type === 'push-merge'
+            ? 'primary'
+            : 'warning'
+        }
         onConfirm={() => void handleConfirmedAppAction(Date.now())}
         onCancel={() => setPendingAppAction(null)}
       />

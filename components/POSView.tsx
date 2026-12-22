@@ -4,6 +4,9 @@ import React, { useState, useMemo, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { FoodItem, OrderItem, SaleReceipt } from '@/lib/types';
 import { KHR_PER_USD, formatKHR, formatUSD } from '@/lib/data';
+import { getWeeklyBestSellers } from '@/lib/pos-analytics';
+import { DEFAULT_FOOD_CATEGORIES, mergeFoodCategories } from '@/lib/food-categories';
+import { computeMergedTablesSummary, mergeOrderItems } from '@/lib/table-operations';
 import ConfirmDialog from './ConfirmDialog';
 import {
   Plus,
@@ -31,10 +34,40 @@ import {
   Armchair,
   ShoppingBag,
   MessageSquareText,
+  Flame,
+  Trophy,
+  ChevronDown,
+  ChevronUp,
+  CupSoda,
+  Soup,
+  CakeSlice,
+  LayoutGrid,
+  Tag,
+  Calculator,
+  Utensils,
+  GitMerge,
 } from 'lucide-react';
+
+function getCategoryIcon(category: string, className = 'w-3.5 h-3.5') {
+  if (category === 'ទាំងអស់') return <LayoutGrid className={className} />;
+  if (category.includes('ភេសជ្ជៈ') || category.includes('ទឹក') || category.includes('កាហ្វេ')) {
+    return <CupSoda className={className} />;
+  }
+  if (category.includes('ស៊ុប') || category.includes('សម្ល') || category.includes('ចំហុយ')) {
+    return <Soup className={className} />;
+  }
+  if (category.includes('បង្អែម') || category.includes('នំ')) {
+    return <CakeSlice className={className} />;
+  }
+  if (category.includes('បាយ') || category.includes('គុយទាវ') || category.includes('មី') || category.includes('ឆា')) {
+    return <Utensils className={className} />;
+  }
+  return <Tag className={className} />;
+}
 
 interface POSViewProps {
   foodItems: FoodItem[];
+  categoriesList?: string[];
   ordersByTable: Record<string, OrderItem[]>;
   tablesList?: string[];
   activeTable: string;
@@ -44,18 +77,21 @@ interface POSViewProps {
   onRenameTable?: (oldName: string, newName: string) => void;
   onUpdateTableOrder: (table: string, items: OrderItem[]) => void;
   onTransferTableOrder?: (sourceTable: string, targetTable: string) => void;
+  onMergeTables?: (sourceTables: string[], targetTable: string) => void;
   onCompleteSale: (receipt: SaleReceipt) => void;
+  salesReceipts?: SaleReceipt[];
 }
 
 type FoodSortOption = 'default' | 'price_asc' | 'price_desc' | 'name_asc' | 'name_desc';
 
 type PendingConfirmAction =
-  | { type: 'add-table'; tableName: string; selectForTransfer?: boolean }
+  | { type: 'add-table'; tableName: string; selectForTransfer?: boolean; selectForMerge?: boolean }
   | { type: 'delete-table'; tableName: string; itemCount: number }
   | { type: 'clear-table'; tableName: string; itemCount: number };
 
 export default function POSView({
   foodItems,
+  categoriesList,
   ordersByTable,
   tablesList: externalTablesList,
   activeTable,
@@ -65,7 +101,9 @@ export default function POSView({
   onRenameTable,
   onUpdateTableOrder,
   onTransferTableOrder,
+  onMergeTables,
   onCompleteSale,
+  salesReceipts = [],
 }: POSViewProps) {
   // Available tables list (uses lifted state from page.tsx if supplied)
   const [localTablesList, setLocalTablesList] = useState<string[]>([]);
@@ -76,9 +114,13 @@ export default function POSView({
   // Confirm dialog state (for add table, delete table, clear table)
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction | null>(null);
 
-  // Transfer table state
+  // Transfer & Merge Tables modal state
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  const [transferModalMode, setTransferModalMode] = useState<'transfer' | 'merge'>('transfer');
+  const [transferSourceTable, setTransferSourceTable] = useState<string>('');
   const [targetTableForTransfer, setTargetTableForTransfer] = useState<string>('');
+  const [mergeSelectedTables, setMergeSelectedTables] = useState<string[]>([]);
+  const [targetTableForMerge, setTargetTableForMerge] = useState<string>('');
   const [newTransferTableName, setNewTransferTableName] = useState('');
   const [isCreatingTransferTable, setIsCreatingTransferTable] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -96,6 +138,7 @@ export default function POSView({
 
   // Catalog collapse state (collapses after selecting a dish, re-opens on category pick or after adding)
   const [isCatalogCollapsed, setIsCatalogCollapsed] = useState(false);
+  const [isBestSellersExpanded, setIsBestSellersExpanded] = useState(true);
 
   // Filters (Category, Initial Letter & Sort)
   const [selectedCategory, setSelectedCategory] = useState<string>('ទាំងអស់');
@@ -116,6 +159,7 @@ export default function POSView({
   const [discountType, setDiscountType] = useState<'none' | 'percent' | 'amount'>('none');
   const [discountValue, setDiscountValue] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'khqr' | 'card'>('cash');
+  const [cashCalcMode, setCashCalcMode] = useState<'set' | 'add'>('set');
 
   const salesCardRef = useRef<HTMLDivElement>(null);
 
@@ -145,20 +189,22 @@ export default function POSView({
     return { occupied, totalUnpaid };
   }, [tablesList, ordersByTable]);
 
-  // Available Categories
+  // Available Categories (synced with FoodManagementView's managed categories)
   const categories = useMemo(() => {
-    const cats = ['ទាំងអស់'];
-    const unique = Array.from(new Set(foodItems.map((f) => f.category)));
-    return [...cats, ...unique];
-  }, [foodItems]);
+    const base =
+      categoriesList && categoriesList.length > 0 ? categoriesList : DEFAULT_FOOD_CATEGORIES;
+    return ['ទាំងអស់', ...mergeFoodCategories(base, foodItems)];
+  }, [categoriesList, foodItems]);
+
+  // If the previously selected category was deleted/renamed, fall back cleanly to ទាំងអស់
+  const activeCategory = categories.includes(selectedCategory) ? selectedCategory : 'ទាំងអស់';
 
   // Filter available initial letters based on the selected Category!
-  // "ប្រភេទ ច្រោះយកអក្សរដំបូង"
   const availableInitialLetters = useMemo(() => {
     const relevantItems =
-      selectedCategory === 'ទាំងអស់'
+      activeCategory === 'ទាំងអស់'
         ? foodItems
-        : foodItems.filter((f) => f.category === selectedCategory);
+        : foodItems.filter((f) => f.category === activeCategory);
 
     const letterSet = new Set<string>();
     relevantItems.forEach((item) => {
@@ -170,14 +216,14 @@ export default function POSView({
     });
 
     return Array.from(letterSet).filter(Boolean).sort();
-  }, [foodItems, selectedCategory]);
+  }, [foodItems, activeCategory]);
 
-  // Filter and Sort dishes (ស្រង់តាមអក្សរដំបូង មុននិងអក្សរក្នុងឈ្មោះបន្ទាប់)
+  // Filter and Sort dishes
   const filteredDishes = useMemo(() => {
     let result = [...foodItems];
 
-    if (selectedCategory !== 'ទាំងអស់') {
-      result = result.filter((item) => item.category === selectedCategory);
+    if (activeCategory !== 'ទាំងអស់') {
+      result = result.filter((item) => item.category === activeCategory);
     }
 
     if (selectedInitialLetter) {
@@ -207,7 +253,13 @@ export default function POSView({
     }
 
     return result;
-  }, [foodItems, selectedCategory, selectedInitialLetter, sortBy]);
+  }, [foodItems, activeCategory, selectedInitialLetter, sortBy]);
+
+  // Weekly top-selling dishes (last 7 days) for fast 1-tap ordering
+  const weeklyBestSellers = useMemo(
+    () => getWeeklyBestSellers(salesReceipts, foodItems, 6),
+    [salesReceipts, foodItems]
+  );
 
   // Handle dish selection:
   // "ក្រោយចុចរើសម្ហូបរួចលាក់បញ្ជីម្ហូប" -> auto collapse catalog!
@@ -466,6 +518,10 @@ export default function POSView({
         setTargetTableForTransfer(formatted);
         setNewTransferTableName('');
         setIsCreatingTransferTable(false);
+      } else if (pendingConfirm.selectForMerge) {
+        setTargetTableForMerge(formatted);
+        setNewTransferTableName('');
+        setIsCreatingTransferTable(false);
       } else {
         setNewTableName('');
         setIsAddingTable(false);
@@ -506,43 +562,90 @@ export default function POSView({
     setPendingConfirm(null);
   };
 
-  // Open transfer modal with intelligent target selection
-  const handleOpenTransferModal = () => {
-    if (currentTableOrders.length === 0) return;
-    const otherTables = tablesList.filter((tbl) => tbl !== currentTable);
+  // All currently occupied tables (used for Merge Tables tab)
+  const occupiedTables = useMemo(
+    () => tablesList.filter((tbl) => (ordersByTable[tbl]?.length || 0) > 0),
+    [tablesList, ordersByTable]
+  );
+
+  const effectiveTransferSource =
+    transferSourceTable && (ordersByTable[transferSourceTable]?.length || 0) > 0
+      ? transferSourceTable
+      : currentTableOrders.length > 0
+      ? currentTable
+      : occupiedTables[0] || '';
+
+  const effectiveTransferSourceOrders = ordersByTable[effectiveTransferSource] || [];
+
+  const mergePreview = useMemo(
+    () => computeMergedTablesSummary(ordersByTable, mergeSelectedTables, targetTableForMerge),
+    [ordersByTable, mergeSelectedTables, targetTableForMerge]
+  );
+
+  // Open transfer/merge modal with intelligent default selection
+  const handleOpenTransferModal = (
+    initialMode: 'transfer' | 'merge' = 'transfer',
+    explicitSourceTable?: string
+  ) => {
+    const src =
+      explicitSourceTable && (ordersByTable[explicitSourceTable]?.length || 0) > 0
+        ? explicitSourceTable
+        : currentTableOrders.length > 0
+        ? currentTable
+        : occupiedTables[0] || '';
+
+    const otherTables = tablesList.filter((tbl) => tbl !== src);
     const emptyTable = otherTables.find((tbl) => !ordersByTable[tbl] || ordersByTable[tbl].length === 0);
+
+    setTransferSourceTable(src);
     setTargetTableForTransfer(emptyTable || otherTables[0] || '');
+
+    const defaultMergeSelection =
+      occupiedTables.length >= 2
+        ? occupiedTables.slice(0, Math.min(occupiedTables.length, 2))
+        : src
+        ? [src]
+        : [];
+    if (src && !defaultMergeSelection.includes(src) && occupiedTables.includes(src)) {
+      defaultMergeSelection.unshift(src);
+    }
+    setMergeSelectedTables(defaultMergeSelection);
+    setTargetTableForMerge(
+      (defaultMergeSelection.includes(src) ? src : defaultMergeSelection[0]) ||
+        emptyTable ||
+        tablesList[0] ||
+        ''
+    );
+
+    setTransferModalMode(initialMode);
     setIsCreatingTransferTable(false);
     setNewTransferTableName('');
     setIsTransferModalOpen(true);
   };
 
-  // Confirm transfer of all items from active table to target table
-  const handleConfirmTransfer = () => {
-    if (!targetTableForTransfer || targetTableForTransfer === currentTable) return;
-    if (currentTableOrders.length === 0) return;
+  // Toggle a table in the multi-table merge selection
+  const handleToggleMergeSource = (tbl: string) => {
+    setMergeSelectedTables((prev) => {
+      const exists = prev.includes(tbl);
+      const next = exists ? prev.filter((t) => t !== tbl) : [...prev, tbl];
+      if (!targetTableForMerge && next.length > 0) {
+        setTargetTableForMerge(next[0]);
+      }
+      return next;
+    });
+  };
 
-    const fromTable = currentTable;
+  // Confirm transfer of all items from source table to target table
+  const handleConfirmTransfer = () => {
+    const fromTable = effectiveTransferSource;
     const toTable = targetTableForTransfer;
+    if (!fromTable || !toTable || toTable === fromTable) return;
+    if (effectiveTransferSourceOrders.length === 0) return;
 
     if (onTransferTableOrder) {
       onTransferTableOrder(fromTable, toTable);
     } else {
-      const targetExisting = ordersByTable[toTable] || [];
-      const merged: OrderItem[] = [...targetExisting];
-      currentTableOrders.forEach((sItem) => {
-        const idx = merged.findIndex(
-          (t) => t.itemId === sItem.itemId && (t.note || '') === (sItem.note || '')
-        );
-        if (idx >= 0) {
-          merged[idx] = {
-            ...merged[idx],
-            quantity: merged[idx].quantity + sItem.quantity,
-          };
-        } else {
-          merged.push({ ...sItem });
-        }
-      });
+      const merged = mergeOrderItems(ordersByTable[toTable] || [], [effectiveTransferSourceOrders]);
       onUpdateTableOrder(fromTable, []);
       onUpdateTableOrder(toTable, merged);
       onSelectTable(toTable);
@@ -556,7 +659,37 @@ export default function POSView({
     showToast(`បានផ្ទេរមុខម្ហូបទាំងអស់ពី "${fromTable}" ទៅកាន់ "${toTable}" ដោយជោគជ័យ!`);
   };
 
-  // Request adding new table from Transfer modal (ALWAYS goes through confirmation dialog)
+  // Confirm merging 2 or more selected tables into target table
+  const handleConfirmMerge = () => {
+    if (!targetTableForMerge || mergePreview.activeSourceTables.length === 0) return;
+    if (mergeSelectedTables.length < 2 && !(ordersByTable[targetTableForMerge]?.length || 0)) {
+      return;
+    }
+
+    const sources = mergePreview.activeSourceTables;
+    const target = targetTableForMerge;
+
+    if (onMergeTables) {
+      onMergeTables(sources, target);
+    } else {
+      const merged = mergePreview.mergedItems;
+      onUpdateTableOrder(target, merged);
+      sources.forEach((src) => onUpdateTableOrder(src, []));
+      onSelectTable(target);
+    }
+
+    setIsTransferModalOpen(false);
+    setActiveFood(null);
+    setIsCatalogCollapsed(false);
+    setMergeSelectedTables([]);
+    setTargetTableForMerge('');
+
+    showToast(
+      `បានផ្គួបតុ (${sources.join(', ')}) ចូលទៅ "${target}" សរុប ${formatKHR(mergePreview.mergedTotalKhr)} ដោយជោគជ័យ!`
+    );
+  };
+
+  // Request adding new table from Transfer/Merge modal
   const handleCreateAndSelectTransferTable = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTransferTableName.trim()) return;
@@ -565,7 +698,11 @@ export default function POSView({
       : `តុ ${newTransferTableName.trim()}`;
 
     if (tablesList.includes(formatted)) {
-      setTargetTableForTransfer(formatted);
+      if (transferModalMode === 'merge') {
+        setTargetTableForMerge(formatted);
+      } else {
+        setTargetTableForTransfer(formatted);
+      }
       setNewTransferTableName('');
       setIsCreatingTransferTable(false);
       return;
@@ -574,7 +711,8 @@ export default function POSView({
     setPendingConfirm({
       type: 'add-table',
       tableName: formatted,
-      selectForTransfer: true,
+      selectForTransfer: transferModalMode === 'transfer',
+      selectForMerge: transferModalMode === 'merge',
     });
   };
 
@@ -749,12 +887,29 @@ export default function POSView({
             {currentTableOrders.length > 0 && (
               <button
                 type="button"
-                onClick={handleOpenTransferModal}
+                onClick={() => handleOpenTransferModal('transfer', currentTable)}
                 className="px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[11px] font-semibold flex items-center gap-1 transition-colors"
-                title={`ផ្ទេរមុខម្ហូបទាំងអស់ពី ${currentTable} ទៅតុផ្សេង (រើទៅតុធំជាង)`}
+                title={`ផ្ទេរមុខម្ហូបទាំងអស់ពី ${currentTable} ទៅតុផ្សេង`}
               >
                 <ArrowRightLeft className="w-3 h-3" />
-                <span>ផ្ទេរ {currentTable}</span>
+                <span>ផ្ទេរតុ</span>
+              </button>
+            )}
+
+            {occupiedTables.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => handleOpenTransferModal('merge', currentTable)}
+                className="px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                style={{
+                  backgroundColor: 'var(--t-accent-soft)',
+                  borderColor: 'var(--t-accent-soft-border)',
+                  color: 'var(--t-accent)',
+                }}
+                title="ផ្គួបតុ ២ ឬច្រើនតុចូលគ្នា"
+              >
+                <GitMerge className="w-3 h-3" />
+                <span>ផ្គួបតុ ({occupiedTables.length})</span>
               </button>
             )}
 
@@ -771,29 +926,16 @@ export default function POSView({
               </button>
             )}
 
-            {/* Rename Active Table */}
+            {/* Edit Active Table (Rename or Delete safely inside modal) */}
             {currentTable && (
               <button
                 type="button"
                 onClick={() => handleOpenRenameModal(currentTable)}
-                className="px-2 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-neutral-700 text-[11px] font-semibold flex items-center gap-1 transition-colors"
-                title={`កែប្រែឈ្មោះ "${currentTable}"`}
+                className="px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-neutral-700 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                title={`កែប្រែ ឬលុប "${currentTable}"`}
               >
                 <Edit2 className="w-3 h-3" />
-                <span>កែឈ្មោះតុ</span>
-              </button>
-            )}
-
-            {/* Delete Active Table */}
-            {currentTable && (
-              <button
-                type="button"
-                onClick={() => handleRequestDeleteTable(currentTable)}
-                className="px-2 py-1 rounded-lg border border-red-500/40 text-red-400 hover:bg-red-500/10 text-[11px] font-semibold flex items-center gap-1 transition-colors"
-                title={`លុប "${currentTable}"`}
-              >
-                <Trash2 className="w-3 h-3" />
-                <span>លុបតុ</span>
+                <span>កែប្រែតុ</span>
               </button>
             )}
 
@@ -809,24 +951,31 @@ export default function POSView({
         </div>
 
         {/* Enhanced Interactive Table Cards Strip */}
-        <div className="flex items-stretch gap-2 overflow-x-auto py-1 px-0.5 scrollbar-thin">
+        <div className="flex items-stretch gap-2.5 overflow-x-auto py-2 px-1.5 scrollbar-thin">
           {tablesList.length === 0 ? (
             <div className="w-full py-2.5 px-3 rounded-xl border border-dashed border-neutral-700 text-[11px] text-neutral-400 flex items-center justify-between gap-2">
               <span>មិនទាន់មានតុនៅឡើយទេ — សូមចុច «បន្ថែមតុ» ដើម្បីបង្កើតតុជាក់ស្ដែង។</span>
             </div>
           ) : (
-            tablesList.map((tbl) => {
+            tablesList.map((tbl, idx) => {
               const items = ordersByTable[tbl] || [];
               const isOccupied = items.length > 0;
               const isSelected = tbl === currentTable;
               const tableTotal = items.reduce((acc, it) => acc + it.sellingPrice * it.quantity, 0);
               const totalDishes = items.reduce((acc, it) => acc + it.quantity, 0);
               const hasNotes = items.some((it) => Boolean(it.note && it.note.trim()));
+              const staggerDelay = `${(idx % 5) * 0.45}s`;
 
               return (
                 <div
                   key={tbl}
-                  className="theme-card table-card-interactive group relative flex items-stretch rounded-xl whitespace-nowrap shrink-0 border transition-all duration-150"
+                  className={`theme-card table-card-interactive group relative flex items-stretch rounded-xl whitespace-nowrap shrink-0 border transition-all duration-150 ${
+                    isOccupied
+                      ? isSelected
+                        ? 'table-card-occupied-selected'
+                        : 'table-card-occupied'
+                      : ''
+                  }`}
                   style={
                     isSelected
                       ? {
@@ -834,12 +983,14 @@ export default function POSView({
                           borderColor: 'var(--t-accent)',
                           color: 'var(--t-accent-on-solid)',
                           boxShadow: 'var(--t-focus-ring)',
+                          animationDelay: isOccupied ? staggerDelay : undefined,
                         }
                       : isOccupied
                       ? {
                           backgroundColor: 'var(--t-amber-soft)',
                           borderColor: 'var(--t-amber-border)',
                           color: 'var(--t-text-primary)',
+                          animationDelay: staggerDelay,
                         }
                       : {
                           backgroundColor: 'var(--t-surface-nested)',
@@ -948,18 +1099,16 @@ export default function POSView({
                     </div>
                   </button>
 
-                  {/* Quick Table Action Icons */}
-                  <div
-                    className="flex flex-col items-center justify-center gap-0.5 pr-1.5 pl-1 border-l"
-                    style={{
-                      borderColor: isSelected
-                        ? 'rgba(0,0,0,0.12)'
-                        : isOccupied
-                        ? 'var(--t-amber-border)'
-                        : 'var(--t-border)',
-                    }}
-                  >
-                    {isOccupied && (
+                  {/* Quick Transfer Action Icon (Delete moved inside កែប្រែតុ modal to prevent accidental taps) */}
+                  {isOccupied && (
+                    <div
+                      className="flex items-center justify-center pr-1.5 pl-1 border-l"
+                      style={{
+                        borderColor: isSelected
+                          ? 'rgba(0,0,0,0.12)'
+                          : 'var(--t-amber-border)',
+                      }}
+                    >
                       <button
                         type="button"
                         onClick={(e) => {
@@ -968,48 +1117,19 @@ export default function POSView({
                           setActiveFood(null);
                           setIsFreshQty(true);
                           setIsCatalogCollapsed(false);
-                          // Wait a frame so currentTable updates before opening transfer modal if clicking a non-active occupied table
-                          if (tbl === currentTable) {
-                            handleOpenTransferModal();
-                          } else {
-                            window.setTimeout(() => {
-                              const otherTables = tablesList.filter((t) => t !== tbl);
-                              const emptyTable = otherTables.find(
-                                (t) => !ordersByTable[t] || ordersByTable[t].length === 0
-                              );
-                              setTargetTableForTransfer(emptyTable || otherTables[0] || '');
-                              setIsCreatingTransferTable(false);
-                              setNewTransferTableName('');
-                              setIsTransferModalOpen(true);
-                            }, 0);
-                          }
+                          handleOpenTransferModal('transfer', tbl);
                         }}
-                        className="p-1 rounded-md opacity-75 hover:opacity-100 transition-opacity"
+                        className="p-1.5 rounded-md opacity-80 hover:opacity-100 transition-opacity"
                         style={{
                           color: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-amber-text)',
                         }}
-                        title={`ផ្ទេរ ${tbl}`}
+                        title={`ផ្ទេរ / ផ្គួប ${tbl}`}
                         aria-label={`ផ្ទេរ ${tbl}`}
                       >
-                        <ArrowRightLeft className="w-3 h-3" />
+                        <ArrowRightLeft className="w-3.5 h-3.5" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRequestDeleteTable(tbl);
-                      }}
-                      className="p-1 rounded-md opacity-60 hover:opacity-100 transition-opacity"
-                      style={{
-                        color: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-rose-text)',
-                      }}
-                      title={`លុប ${tbl}`}
-                      aria-label={`លុប ${tbl}`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -1049,31 +1169,242 @@ export default function POSView({
       </div>
 
       {/* ========================================================= */}
+      {/* 1.5 WEEKLY BEST-SELLING DISHES (QUICK 1-TAP ORDER BAR)    */}
+      {/* ========================================================= */}
+      <div
+        className="rounded-2xl border p-2.5 shadow-sm space-y-2"
+        style={{
+          backgroundColor: 'var(--t-surface-card)',
+          borderColor: 'var(--t-border-card)',
+        }}
+      >
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0 border"
+              style={{
+                backgroundColor: 'var(--t-amber-soft)',
+                borderColor: 'var(--t-amber-border)',
+                color: 'var(--t-amber-text)',
+              }}
+            >
+              <Flame className="w-3.5 h-3.5" />
+            </span>
+            <span
+              className="text-xs font-bold truncate"
+              style={{ color: 'var(--t-text-primary)' }}
+            >
+              មុខម្ហូបលក់ដាច់ជាងគេប្រចាំសប្តាហ៍
+            </span>
+            {weeklyBestSellers.length > 0 && (
+              <span
+                className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border shrink-0"
+                style={{
+                  backgroundColor: 'var(--t-accent-soft)',
+                  borderColor: 'var(--t-accent-soft-border)',
+                  color: 'var(--t-accent)',
+                }}
+              >
+                <Trophy className="w-2.5 h-2.5" />
+                <span>កំពូល {weeklyBestSellers.length}</span>
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsBestSellersExpanded((prev) => !prev)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors shrink-0"
+            style={{
+              backgroundColor: 'var(--t-surface-nested)',
+              borderColor: 'var(--t-border-strong)',
+              color: 'var(--t-text-muted)',
+            }}
+            aria-label={isBestSellersExpanded ? 'លាក់បញ្ជីលក់ដាច់' : 'បង្ហាញបញ្ជីលក់ដាច់'}
+          >
+            <span>{isBestSellersExpanded ? 'លាក់' : 'បង្ហាញ'}</span>
+            {isBestSellersExpanded ? (
+              <ChevronUp className="w-3 h-3" />
+            ) : (
+              <ChevronDown className="w-3 h-3" />
+            )}
+          </button>
+        </div>
+
+        {isBestSellersExpanded && (
+          weeklyBestSellers.length === 0 ? (
+            <div
+              className="px-3 py-2 rounded-xl border border-dashed text-[11px] flex items-center gap-2"
+              style={{
+                borderColor: 'var(--t-border-strong)',
+                color: 'var(--t-text-muted)',
+              }}
+            >
+              <Trophy className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              <span>
+                មិនទាន់មានទិន្នន័យលក់ក្នុងរយៈពេល ៧ ថ្ងៃចុងក្រោយទេ — ក្រោយគិតលុយរួច មុខម្ហូបលក់ដាច់នឹងបង្ហាញនៅទីនេះដោយស្វ័យប្រវត្តិ។
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-stretch gap-2 overflow-x-auto pb-0.5 scrollbar-thin">
+              {weeklyBestSellers.map(({ food, soldQty, rank }) => {
+                const isSelected = activeFood?.id === food.id;
+                const inBill = currentTableOrders.find((it) => it.itemId === food.id);
+
+                return (
+                  <button
+                    key={food.id}
+                    type="button"
+                    onClick={() => handleSelectDish(food)}
+                    className="group flex items-center gap-2 p-1.5 pr-2.5 rounded-xl border text-left shrink-0 min-w-[168px] max-w-[215px] transition-all duration-150 hover:-translate-y-0.5"
+                    style={
+                      isSelected
+                        ? {
+                            backgroundColor: 'var(--t-accent-soft)',
+                            borderColor: 'var(--t-accent)',
+                            boxShadow: 'var(--t-focus-ring)',
+                          }
+                        : {
+                            backgroundColor: 'var(--t-surface-nested)',
+                            borderColor: rank === 1 ? 'var(--t-amber-border)' : 'var(--t-border-strong)',
+                          }
+                    }
+                    title={`ចុចដើម្បីកុម្ម៉ង់ ${food.name} · លក់បាន ${soldQty} ចានក្នុង ៧ ថ្ងៃ`}
+                  >
+                    {/* Thumbnail with Rank Badge */}
+                    <div
+                      className="relative w-11 h-11 rounded-lg overflow-hidden shrink-0 border"
+                      style={{ borderColor: 'var(--t-border)' }}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={food.image}
+                        alt={food.name}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                      />
+                      <span
+                        className="absolute top-0.5 left-0.5 px-1 py-0.2 rounded text-[9px] font-extrabold leading-tight"
+                        style={
+                          rank === 1
+                            ? {
+                                backgroundColor: 'var(--t-amber)',
+                                color: '#111827',
+                              }
+                            : {
+                                backgroundColor: 'rgba(15, 23, 42, 0.8)',
+                                color: '#f8fafc',
+                              }
+                        }
+                      >
+                        #{rank}
+                      </span>
+                      {inBill && (
+                        <span
+                          className="absolute bottom-0.5 right-0.5 px-1 py-0.2 rounded text-[9px] font-extrabold leading-tight"
+                          style={{
+                            backgroundColor: 'var(--t-accent)',
+                            color: 'var(--t-accent-on-solid)',
+                          }}
+                        >
+                          x{inBill.quantity}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Dish Info */}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div
+                        className="text-xs font-bold truncate leading-snug"
+                        style={{ color: 'var(--t-text-primary)' }}
+                      >
+                        {food.name}
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5 text-[10px] leading-none">
+                        <span
+                          className="font-bold tabular-nums"
+                          style={{ color: 'var(--t-accent)' }}
+                        >
+                          {formatKHR(food.sellingPrice)}
+                        </span>
+                        <span
+                          className="inline-flex items-center gap-0.5 font-semibold tabular-nums shrink-0"
+                          style={{ color: 'var(--t-amber-text)' }}
+                        >
+                          <Flame className="w-2.5 h-2.5" />
+                          {soldQty}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )
+        )}
+      </div>
+
+      {/* ========================================================= */}
       {/* 2. CATEGORY & INITIAL LETTER QUICK FILTERS                */}
       {/* (Clean horizontal toolbar without redundant table pill    */}
       {/*  or search box)                                          */}
       {/* ========================================================= */}
       <div className="bg-neutral-850 border border-neutral-800 rounded-2xl p-2.5 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
-        {/* Categories */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-thin">
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => {
-                setSelectedCategory(cat);
-                setSelectedInitialLetter('');
-                setIsCatalogCollapsed(false);
-              }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${
-                selectedCategory === cat
-                  ? 'bg-amber-500 text-neutral-950 font-bold shadow-sm'
-                  : 'bg-neutral-900 text-neutral-400 hover:text-neutral-200 border border-neutral-800'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+        {/* Categories with icons & item counts */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin">
+          {categories.map((cat) => {
+            const count =
+              cat === 'ទាំងអស់'
+                ? foodItems.length
+                : foodItems.filter((f) => f.category === cat).length;
+            const isActive = activeCategory === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => {
+                  setSelectedCategory(cat);
+                  setSelectedInitialLetter('');
+                  setIsCatalogCollapsed(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border shrink-0"
+                style={
+                  isActive
+                    ? {
+                        backgroundColor: 'var(--t-accent)',
+                        borderColor: 'var(--t-accent)',
+                        color: 'var(--t-accent-on-solid)',
+                      }
+                    : {
+                        backgroundColor: 'var(--t-surface-nested)',
+                        borderColor: 'var(--t-border-strong)',
+                        color: 'var(--t-text-primary)',
+                      }
+                }
+              >
+                {getCategoryIcon(cat, 'w-3.5 h-3.5 shrink-0')}
+                <span>{cat}</span>
+                <span
+                  className="text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded-md leading-none"
+                  style={
+                    isActive
+                      ? {
+                          backgroundColor: 'rgba(0,0,0,0.16)',
+                          color: 'var(--t-accent-on-solid)',
+                        }
+                      : {
+                          backgroundColor: 'var(--t-surface-elevated)',
+                          color: 'var(--t-text-muted)',
+                        }
+                  }
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Sort Selector */}
@@ -1520,12 +1851,12 @@ export default function POSView({
                 {currentTable && currentTableOrders.length > 0 && (
                   <button
                     type="button"
-                    onClick={handleOpenTransferModal}
+                    onClick={() => handleOpenTransferModal('transfer', currentTable)}
                     className="px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-amber-400 hover:text-amber-300 transition-colors text-xs font-semibold flex items-center gap-1 border border-neutral-700/80 shadow-sm"
-                    title={`ផ្ទេរមុខម្ហូបទាំងអស់ពី ${currentTable} ទៅតុផ្សេង (រើទៅតុធំ)`}
+                    title={`ផ្ទេរ ឬផ្គួបតុ ${currentTable}`}
                   >
                     <ArrowRightLeft className="w-3.5 h-3.5" />
-                    <span>ផ្ទេរតុ</span>
+                    <span>ផ្ទេរ / ផ្គួបតុ</span>
                   </button>
                 )}
                 {currentTable && (
@@ -1568,7 +1899,7 @@ export default function POSView({
                     <AnimatePresence initial={false}>
                       {currentTableOrders.map((item, idx) => (
                         <motion.tr
-                          key={`${currentTable}-${item.itemId}`}
+                          key={`${currentTable}-${item.itemId}-${item.sellingPrice}-${(item.note || '').trim()}-${idx}`}
                           layout="position"
                           initial={{ opacity: 0, y: -10, scale: 0.98 }}
                           animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1699,10 +2030,10 @@ export default function POSView({
         </div>
       </div>
 
-      {/* Checkout Modal (Discounts + Dual USD/KHR Cash) */}
+      {/* Checkout Modal (Discounts + Dual USD/KHR Quick Cash Calculator) */}
       {isCheckoutModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
-          <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto scrollbar-thin bg-neutral-900 border border-neutral-700 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5">
+        <div className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto overscroll-contain">
+          <div className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto scrollbar-thin bg-neutral-900 border border-neutral-700 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5 my-2 sm:my-auto">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-2.5">
               <div className="flex items-center gap-2">
                 <Coins className="w-4 h-4 text-amber-500" />
@@ -1882,7 +2213,7 @@ export default function POSView({
               </div>
             </div>
 
-            {/* Dual USD + KHR Cash Entry */}
+            {/* Dual USD + KHR Quick Cash Calculator */}
             {paymentMethod === 'cash' ? (
               <div className="space-y-2.5">
                 <div className="grid grid-cols-2 gap-2">
@@ -1897,7 +2228,7 @@ export default function POSView({
                       value={cashReceived || ''}
                       onChange={(e) => setCashReceived(Math.max(0, parseFloat(e.target.value) || 0))}
                       placeholder="0"
-                      className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-1.5 text-sm text-neutral-100 font-bold focus:outline-none focus:border-amber-500 tabular-nums"
+                      className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-2 text-sm text-neutral-100 font-bold focus:outline-none focus:border-amber-500 tabular-nums"
                     />
                   </div>
                   <div>
@@ -1913,72 +2244,220 @@ export default function POSView({
                         setCashReceivedUsd(Math.max(0, parseFloat(e.target.value) || 0))
                       }
                       placeholder="0"
-                      className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-1.5 text-sm text-neutral-100 font-bold focus:outline-none focus:border-amber-500 tabular-nums"
+                      className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-2 text-sm text-neutral-100 font-bold focus:outline-none focus:border-amber-500 tabular-nums"
                     />
                   </div>
                 </div>
 
-                {/* Quick presets: KHR and USD */}
-                <div className="flex items-center gap-1 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCashReceivedUsd(0);
-                      setCashReceived(netPayableAmount);
-                    }}
-                    className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-300"
-                  >
-                    គ្រប់លុយ
-                  </button>
-                  {[20000, 50000, 100000].map((val) => (
+                {/* Quick Cash Calculation Module */}
+                <div
+                  className="rounded-xl border p-2.5 space-y-2"
+                  style={{
+                    backgroundColor: 'var(--t-surface-nested)',
+                    borderColor: 'var(--t-border-strong)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="inline-flex items-center gap-1.5 text-[11px] font-bold"
+                      style={{ color: 'var(--t-text-primary)' }}
+                    >
+                      <Calculator className="w-3.5 h-3.5" style={{ color: 'var(--t-accent)' }} />
+                      <span>គណនាប្រាក់អាប់រហ័ស</span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setCashCalcMode('set')}
+                        className="px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors"
+                        style={
+                          cashCalcMode === 'set'
+                            ? {
+                                backgroundColor: 'var(--t-accent)',
+                                borderColor: 'var(--t-accent)',
+                                color: 'var(--t-accent-on-solid)',
+                              }
+                            : {
+                                backgroundColor: 'var(--t-surface-card)',
+                                borderColor: 'var(--t-border)',
+                                color: 'var(--t-text-muted)',
+                              }
+                        }
+                      >
+                        ជំនួស (=)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCashCalcMode('add')}
+                        className="px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors"
+                        style={
+                          cashCalcMode === 'add'
+                            ? {
+                                backgroundColor: 'var(--t-emerald)',
+                                borderColor: 'var(--t-emerald)',
+                                color: '#052e16',
+                              }
+                            : {
+                                backgroundColor: 'var(--t-surface-card)',
+                                borderColor: 'var(--t-border)',
+                                color: 'var(--t-text-muted)',
+                              }
+                        }
+                      >
+                        បូកបន្ថែម (+)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick KHR Bills */}
+                  <div className="flex items-center gap-1 flex-wrap">
                     <button
-                      key={`khr-${val}`}
                       type="button"
                       onClick={() => {
                         setCashReceivedUsd(0);
-                        setCashReceived(val);
+                        setCashReceived(netPayableAmount);
                       }}
-                      className="px-2 py-0.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-[10px] text-neutral-300 transition-colors tabular-nums"
+                      className="px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors"
+                      style={{
+                        backgroundColor: 'var(--t-accent-soft)',
+                        borderColor: 'var(--t-accent-soft-border)',
+                        color: 'var(--t-accent)',
+                      }}
                     >
-                      {formatKHR(val)}
+                      គ្រប់លុយ
                     </button>
-                  ))}
-                  {[5, 10, 20, 50].map((usd) => (
+                    {[10000, 20000, 50000, 100000, 200000].map((val) => (
+                      <button
+                        key={`khr-${val}`}
+                        type="button"
+                        onClick={() => {
+                          if (cashCalcMode === 'add') {
+                            setCashReceived((prev) => prev + val);
+                          } else {
+                            setCashReceivedUsd(0);
+                            setCashReceived(val);
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg border text-[10px] font-bold tabular-nums transition-colors"
+                        style={{
+                          backgroundColor: 'var(--t-surface-card)',
+                          borderColor: 'var(--t-border-strong)',
+                          color: 'var(--t-text-primary)',
+                        }}
+                      >
+                        {cashCalcMode === 'add' ? `+${formatKHR(val)}` : formatKHR(val)}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Quick USD Bills */}
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {[1, 5, 10, 20, 50, 100].map((usd) => (
+                      <button
+                        key={`usd-${usd}`}
+                        type="button"
+                        onClick={() => {
+                          if (cashCalcMode === 'add') {
+                            setCashReceivedUsd((prev) => prev + usd);
+                          } else {
+                            setCashReceived(0);
+                            setCashReceivedUsd(usd);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg border text-[10px] font-bold tabular-nums transition-colors"
+                        style={{
+                          backgroundColor: 'var(--t-emerald-soft)',
+                          borderColor: 'var(--t-emerald-border)',
+                          color: 'var(--t-emerald-text)',
+                        }}
+                      >
+                        {cashCalcMode === 'add' ? `+$${usd}` : `$${usd}`}
+                      </button>
+                    ))}
                     <button
-                      key={`usd-${usd}`}
                       type="button"
                       onClick={() => {
                         setCashReceived(0);
-                        setCashReceivedUsd(usd);
+                        setCashReceivedUsd(0);
                       }}
-                      className="px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300 tabular-nums"
+                      className="ml-auto px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors"
+                      style={{
+                        backgroundColor: 'var(--t-rose-soft)',
+                        borderColor: 'var(--t-rose-border)',
+                        color: 'var(--t-rose-text)',
+                      }}
                     >
-                      ${usd}
+                      សម្អាត (0)
                     </button>
-                  ))}
+                  </div>
                 </div>
 
-                {/* Combined received & change in BOTH KHR and USD */}
-                <div className="p-2.5 bg-neutral-850 rounded-xl border border-neutral-800 space-y-1 text-xs">
-                  <div className="flex items-center justify-between text-neutral-400">
-                    <span>ទទួលសរុប (រៀល + ដុល្លារ):</span>
-                    <span className="font-bold text-neutral-100 tabular-nums">
-                      {formatKHR(totalCashTenderedKhr)} ({formatUSD(totalCashTenderedKhr)})
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between pt-1 border-t border-neutral-800">
-                    <span className="text-neutral-300 font-semibold">ប្រាក់អាប់ជូន:</span>
-                    <span
-                      className={`font-bold tabular-nums text-right ${
-                        cashChangeKhr >= 0 ? 'text-emerald-400' : 'text-red-400'
-                      }`}
+                {/* Combined received & smart change breakdown in BOTH KHR and USD */}
+                {(() => {
+                  const wholeUsdChange =
+                    cashChangeKhr >= KHR_PER_USD ? Math.floor(cashChangeKhr / KHR_PER_USD) : 0;
+                  const remKhrChange =
+                    wholeUsdChange > 0
+                      ? Math.round((cashChangeKhr - wholeUsdChange * KHR_PER_USD) / 100) * 100
+                      : 0;
+
+                  return (
+                    <div
+                      className="p-2.5 rounded-xl border space-y-1.5 text-xs"
+                      style={{
+                        backgroundColor: 'var(--t-surface-nested)',
+                        borderColor: 'var(--t-border-strong)',
+                      }}
                     >
-                      {cashChangeKhr >= 0
-                        ? `${formatKHR(cashChangeKhr)} (${formatUSD(cashChangeKhr)})`
-                        : `នៅខ្វះ ${formatKHR(-cashChangeKhr)} (${formatUSD(-cashChangeKhr)})`}
-                    </span>
-                  </div>
-                </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span style={{ color: 'var(--t-text-muted)' }}>
+                          ទទួលសរុប (រៀល + ដុល្លារ):
+                        </span>
+                        <span
+                          className="font-bold tabular-nums"
+                          style={{ color: 'var(--t-text-primary)' }}
+                        >
+                          {formatKHR(totalCashTenderedKhr)} ({formatUSD(totalCashTenderedKhr)})
+                        </span>
+                      </div>
+                      <div
+                        className="flex items-center justify-between gap-2 pt-1.5 border-t"
+                        style={{ borderColor: 'var(--t-border)' }}
+                      >
+                        <span className="font-bold" style={{ color: 'var(--t-text-primary)' }}>
+                          ប្រាក់អាប់ជូន:
+                        </span>
+                        <span
+                          className="font-extrabold tabular-nums text-right"
+                          style={{
+                            color:
+                              cashChangeKhr >= 0 ? 'var(--t-emerald-text)' : 'var(--t-rose-text)',
+                          }}
+                        >
+                          {cashChangeKhr >= 0
+                            ? `${formatKHR(cashChangeKhr)} (${formatUSD(cashChangeKhr)})`
+                            : `នៅខ្វះ ${formatKHR(-cashChangeKhr)} (${formatUSD(-cashChangeKhr)})`}
+                        </span>
+                      </div>
+                      {cashChangeKhr >= KHR_PER_USD && (
+                        <div
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg border text-[11px] font-bold tabular-nums"
+                          style={{
+                            backgroundColor: 'var(--t-emerald-soft)',
+                            borderColor: 'var(--t-emerald-border)',
+                            color: 'var(--t-emerald-text)',
+                          }}
+                        >
+                          <span>ណែនាំអាប់លុយ ($ + ៛):</span>
+                          <span>
+                            ${wholeUsdChange}
+                            {remKhrChange > 0 ? ` + ${formatKHR(remKhrChange)}` : ''}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             ) : paymentMethod === 'khqr' ? (
               <div className="p-3 bg-neutral-850 rounded-xl border border-neutral-800 text-center space-y-1.5">
@@ -2022,252 +2501,494 @@ export default function POSView({
       )}
 
       {/* ========================================================= */}
-      {/* 4. TRANSFER TABLE MODAL (ផ្ទេរតុ / រើភ្ញៀវទៅតុធំជាង)     */}
+      {/* 4. TRANSFER & MERGE TABLES MODAL (ផ្ទេរតុ / ផ្គួបតុ 2+)     */}
       {/* ========================================================= */}
       {isTransferModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-150">
-          <div className="relative w-full max-w-lg bg-neutral-900 border border-neutral-700 rounded-2xl p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto scrollbar-thin">
+        <div
+          className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto overscroll-contain animate-in fade-in duration-150"
+          onClick={() => setIsTransferModalOpen(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setIsTransferModalOpen(false);
+          }}
+        >
+          <div
+            className="relative w-full max-w-lg bg-neutral-900 border border-neutral-700 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4 my-4 sm:my-auto max-h-[90dvh] overflow-y-auto scrollbar-thin"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                  <ArrowRightLeft className="w-4 h-4" />
+                <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                  {transferModalMode === 'merge' ? (
+                    <GitMerge className="w-4 h-4" />
+                  ) : (
+                    <ArrowRightLeft className="w-4 h-4" />
+                  )}
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-neutral-100">
-                    ផ្ទេរមុខម្ហូប / ប្តូរតុ (Transfer Table)
+                    {transferModalMode === 'merge'
+                      ? 'ផ្គួបតុ (Merge Tables)'
+                      : 'ផ្ទេរមុខម្ហូប / ប្តូរតុ (Transfer Table)'}
                   </h3>
                   <p className="text-[11px] text-neutral-400">
-                    រើភ្ញៀវពី <span className="text-amber-400 font-semibold">{currentTable}</span> ទៅតុធំជាង ឬតុទំនេរផ្សេងទៀត
+                    {transferModalMode === 'merge'
+                      ? 'ជ្រើសរើសតុ ២ ឬច្រើនតុដែលមានភ្ញៀវ ដើម្បីផ្គួបបញ្ចូលគ្នាជាវិក្កយបត្រតែមួយ'
+                      : `រើភ្ញៀវពី ${effectiveTransferSource} ទៅតុផ្សេងទៀត`}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsTransferModalOpen(false)}
-                className="p-1 rounded-lg text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800 transition-colors"
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800 transition-colors"
+                aria-label="បិទ"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Current Source Order Details */}
-            <div className="p-3 bg-neutral-850 rounded-xl border border-neutral-800 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-neutral-400">តុដើមដែលត្រូវផ្ទេរ:</span>
-                <span className="font-bold text-amber-400 px-2 py-0.5 rounded-lg bg-neutral-900 border border-neutral-700">
-                  {currentTable}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-neutral-400">ចំនួនកុម្ម៉ង់:</span>
-                <span className="font-semibold text-neutral-200 tabular-nums">
-                  {currentTableOrders.length} មុខ · សរុប {formatKHR(totalAmount)} ({formatUSD(totalAmount)})
-                </span>
-              </div>
-
-              {/* Items preview */}
-              <div className="pt-1.5 border-t border-neutral-800/80 text-[11px] text-neutral-400 flex flex-wrap gap-1.5">
-                {currentTableOrders.slice(0, 4).map((it) => (
-                  <span
-                    key={it.itemId}
-                    className="px-2 py-0.5 rounded-md bg-neutral-900 border border-neutral-800 text-neutral-300"
-                  >
-                    {it.name} x{it.quantity}
-                  </span>
-                ))}
-                {currentTableOrders.length > 4 && (
-                  <span className="px-2 py-0.5 rounded-md bg-neutral-900 text-amber-400 font-medium">
-                    +{currentTableOrders.length - 4} មុខទៀត
-                  </span>
-                )}
-              </div>
+            {/* Mode Switcher Tabs */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-neutral-850 border border-neutral-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setTransferModalMode('transfer');
+                  setIsCreatingTransferTable(false);
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                  transferModalMode === 'transfer'
+                    ? 'theme-cta shadow-sm'
+                    : 'text-neutral-300 hover:text-neutral-100 hover:bg-neutral-800'
+                }`}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>ផ្ទេរតុ (1 → 1)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTransferModalMode('merge');
+                  setIsCreatingTransferTable(false);
+                  if (mergeSelectedTables.length === 0 && occupiedTables.length >= 2) {
+                    setMergeSelectedTables(occupiedTables.slice(0, 2));
+                    if (!targetTableForMerge) setTargetTableForMerge(occupiedTables[0]);
+                  }
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                  transferModalMode === 'merge'
+                    ? 'theme-cta shadow-sm'
+                    : 'text-neutral-300 hover:text-neutral-100 hover:bg-neutral-800'
+                }`}
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                <span>ផ្គួបតុ (2+ → 1)</span>
+              </button>
             </div>
 
-            {/* Target Table Selector */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-neutral-200">
-                  ជ្រើសរើសតុគោលដៅ (តុដែលត្រូវរើទៅ):
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setIsCreatingTransferTable(!isCreatingTransferTable)}
-                  className="text-amber-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  <span>+ បង្កើតតុថ្មី</span>
-                </button>
-              </div>
+            {transferModalMode === 'transfer' ? (
+              <>
+                <div className="p-3 bg-neutral-850 rounded-xl border border-neutral-800 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-neutral-400">តុដើមដែលត្រូវផ្ទេរ:</span>
+                    <span className="font-bold text-amber-400 px-2 py-0.5 rounded-lg bg-neutral-900 border border-neutral-700">
+                      {effectiveTransferSource}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-neutral-400">ចំនួនកុម្ម៉ង់:</span>
+                    <span className="font-semibold text-neutral-200 tabular-nums">
+                      {effectiveTransferSourceOrders.length} មុខ · សរុប{' '}
+                      {formatKHR(
+                        effectiveTransferSourceOrders.reduce(
+                          (acc, it) => acc + it.sellingPrice * it.quantity,
+                          0
+                        )
+                      )}
+                    </span>
+                  </div>
+                  <div className="pt-1.5 border-t border-neutral-800/80 text-[11px] text-neutral-400 flex flex-wrap gap-1.5">
+                    {effectiveTransferSourceOrders.slice(0, 4).map((it, i) => (
+                      <span
+                        key={`${it.itemId}-${i}`}
+                        className="px-2 py-0.5 rounded-md bg-neutral-900 border border-neutral-800 text-neutral-300"
+                      >
+                        {it.name} x{it.quantity}
+                      </span>
+                    ))}
+                    {effectiveTransferSourceOrders.length > 4 && (
+                      <span className="px-2 py-0.5 rounded-md bg-neutral-900 text-amber-400 font-medium">
+                        +{effectiveTransferSourceOrders.length - 4} មុខទៀត
+                      </span>
+                    )}
+                  </div>
+                </div>
 
-              {/* Inline create new table form */}
-              {isCreatingTransferTable && (
-                <form
-                  onSubmit={handleCreateAndSelectTransferTable}
-                  className="flex items-center gap-2 p-2 bg-neutral-850 rounded-xl border border-amber-500/40"
-                >
-                  <input
-                    type="text"
-                    required
-                    autoFocus
-                    value={newTransferTableName}
-                    onChange={(e) => setNewTransferTableName(e.target.value)}
-                    placeholder="វាយឈ្មោះតុ (ឧ. តុ ៦, តុ ធំ ១)..."
-                    className="flex-1 bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-1 text-xs text-neutral-100 focus:outline-none focus:border-amber-500"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-1 bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs rounded-lg transition-colors whitespace-nowrap"
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-neutral-200">
+                      ជ្រើសរើសតុគោលដៅ (តុដែលត្រូវរើទៅ):
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setIsCreatingTransferTable(!isCreatingTransferTable)}
+                      className="text-amber-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1"
+                    >
+                      <PlusCircle className="w-3.5 h-3.5" />
+                      <span>បង្កើតតុថ្មី</span>
+                    </button>
+                  </div>
+
+                  {isCreatingTransferTable && (
+                    <form
+                      onSubmit={handleCreateAndSelectTransferTable}
+                      className="flex items-center gap-2 p-2 bg-neutral-850 rounded-xl border border-amber-500/40"
+                    >
+                      <input
+                        type="text"
+                        required
+                        autoFocus
+                        value={newTransferTableName}
+                        onChange={(e) => setNewTransferTableName(e.target.value)}
+                        placeholder="វាយឈ្មោះតុ (ឧ. តុ ៦, តុ ធំ ១)..."
+                        className="flex-1 bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-amber-500"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        បង្កើត
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsCreatingTransferTable(false)}
+                        className="p-1 text-neutral-400 hover:text-neutral-200"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </form>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-56 overflow-y-auto scrollbar-thin p-1">
+                    {tablesList
+                      .filter((tbl) => tbl !== effectiveTransferSource)
+                      .map((tbl) => {
+                        const items = ordersByTable[tbl] || [];
+                        const isOccupied = items.length > 0;
+                        const isSelected = targetTableForTransfer === tbl;
+                        const tblTotal = items.reduce(
+                          (acc, it) => acc + it.sellingPrice * it.quantity,
+                          0
+                        );
+                        return (
+                          <button
+                            key={tbl}
+                            type="button"
+                            onClick={() => setTargetTableForTransfer(tbl)}
+                            className={`px-2.5 py-2 rounded-xl border text-left flex items-center justify-between gap-1.5 min-w-0 transition-all ${
+                              isSelected
+                                ? 'bg-amber-500 text-neutral-950 border-amber-400 shadow-md ring-2 ring-amber-400/40 font-bold'
+                                : isOccupied
+                                ? 'bg-neutral-850 text-neutral-200 border-amber-500/40 hover:bg-neutral-800'
+                                : 'bg-neutral-850 text-neutral-200 border-neutral-800 hover:border-neutral-700 hover:bg-neutral-800'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: isSelected
+                                    ? 'var(--t-accent-on-solid)'
+                                    : isOccupied
+                                    ? 'var(--t-amber)'
+                                    : 'var(--t-emerald)',
+                                }}
+                              />
+                              <span className="text-xs font-bold truncate leading-none">{tbl}</span>
+                            </div>
+                            <span
+                              className={`text-[10px] font-bold tabular-nums shrink-0 ${
+                                isSelected
+                                  ? 'text-neutral-950'
+                                  : isOccupied
+                                  ? 'text-amber-400'
+                                  : 'text-emerald-400'
+                              }`}
+                            >
+                              {isOccupied ? formatKHR(tblTotal) : 'ទំនេរ'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                {targetTableForTransfer && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs space-y-1 ${
+                      (ordersByTable[targetTableForTransfer]?.length || 0) > 0
+                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    }`}
                   >
-                    បង្កើត & ជ្រើសរើស
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      <span>
+                        {(ordersByTable[targetTableForTransfer]?.length || 0) > 0
+                          ? `តុ "${targetTableForTransfer}" មានកុម្ម៉ង់ស្រាប់ (${ordersByTable[targetTableForTransfer]?.length} មុខ)៖`
+                          : `តុ "${targetTableForTransfer}" កំពុងទំនេរ៖`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-neutral-300">
+                      {(ordersByTable[targetTableForTransfer]?.length || 0) > 0
+                        ? `មុខម្ហូប ${effectiveTransferSourceOrders.length} មុខពី "${effectiveTransferSource}" នឹងបូកបញ្ចូលគ្នាជាមួយ "${targetTableForTransfer}" ហើយ "${effectiveTransferSource}" នឹងទំនេរវិញ។`
+                        : `មុខម្ហូប ${effectiveTransferSourceOrders.length} មុខ នឹងផ្ទេរទៅ "${targetTableForTransfer}" ហើយ "${effectiveTransferSource}" នឹងទំនេរវិញ។`}
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-2 border-t border-neutral-800">
+                  <button
+                    type="button"
+                    onClick={() => setIsTransferModalOpen(false)}
+                    className="flex-1 px-3 py-2.5 rounded-xl border border-neutral-700 text-neutral-300 hover:bg-neutral-800 text-xs font-semibold transition-colors"
+                  >
+                    បោះបង់
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsCreatingTransferTable(false)}
-                    className="p-1 text-neutral-400 hover:text-neutral-200"
+                    onClick={handleConfirmTransfer}
+                    disabled={
+                      !effectiveTransferSource ||
+                      !targetTableForTransfer ||
+                      targetTableForTransfer === effectiveTransferSource
+                    }
+                    className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-neutral-950 text-xs font-bold transition-colors shadow-md shadow-amber-500/20"
                   >
-                    <X className="w-4 h-4" />
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>
+                      {targetTableForTransfer
+                        ? `ផ្ទេរទៅ ${targetTableForTransfer}`
+                        : 'សូមជ្រើសរើសតុ'}
+                    </span>
                   </button>
-                </form>
-              )}
-
-              {/* Compact Single-Row Grid of tables */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-56 overflow-y-auto scrollbar-thin p-1">
-                {tablesList
-                  .filter((tbl) => tbl !== currentTable)
-                  .map((tbl) => {
-                    const items = ordersByTable[tbl] || [];
-                    const isOccupied = items.length > 0;
-                    const isSelected = targetTableForTransfer === tbl;
-                    const tblTotal = items.reduce(
-                      (acc, it) => acc + it.sellingPrice * it.quantity,
-                      0
-                    );
-                    return (
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-neutral-200">
+                      ១. ជ្រើសរើសតុដែលត្រូវផ្គួប ({mergeSelectedTables.length} តុ):
+                    </label>
+                    <div className="flex items-center gap-2 text-[11px] font-semibold">
                       <button
-                        key={tbl}
                         type="button"
-                        onClick={() => setTargetTableForTransfer(tbl)}
-                        title={`${tbl}${isOccupied ? ` · ${items.length} មុខ (${formatKHR(tblTotal)})` : ' · ទំនេរ'}`}
-                        className={`theme-card table-card-interactive group px-2.5 py-1.5 rounded-xl border text-left relative flex items-center justify-between gap-1.5 min-w-0 ${
-                          isSelected
-                            ? 'bg-amber-500 text-neutral-950 border-amber-400 shadow-md ring-2 ring-amber-400/40 font-bold'
-                            : isOccupied
-                            ? 'bg-neutral-850 text-neutral-300 border-amber-500/40 hover:bg-neutral-800'
-                            : 'bg-neutral-850 text-neutral-200 border-neutral-800 hover:border-neutral-700 hover:bg-neutral-800'
-                        }`}
+                        onClick={() => {
+                          setMergeSelectedTables([...occupiedTables]);
+                          if (!targetTableForMerge && occupiedTables[0]) {
+                            setTargetTableForMerge(occupiedTables[0]);
+                          }
+                        }}
+                        className="text-amber-400 hover:underline"
                       >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${isOccupied ? 'animate-pulse' : ''}`}
-                            style={{
-                              backgroundColor: isSelected
-                                ? 'var(--t-accent-on-solid)'
-                                : isOccupied
-                                ? 'var(--t-amber)'
-                                : 'var(--t-emerald)',
-                            }}
-                          />
-                          <span className="text-xs font-bold truncate leading-none">{tbl}</span>
-                        </div>
+                        ជ្រើសទាំងអស់
+                      </button>
+                      <span className="text-neutral-600">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setMergeSelectedTables([])}
+                        className="text-neutral-400 hover:text-neutral-200"
+                      >
+                        សម្អាត
+                      </button>
+                    </div>
+                  </div>
 
-                        <div className="flex items-center gap-1 shrink-0 text-[10px] leading-none">
-                          {isOccupied ? (
+                  {occupiedTables.length < 2 ? (
+                    <div className="p-3 rounded-xl border border-dashed border-neutral-700 text-xs text-neutral-400 text-center">
+                      ត្រូវមានតុដែលកំពុងលក់យ៉ាងតិច ២ តុដើម្បីផ្គួបបញ្ចូលគ្នា។
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto scrollbar-thin p-0.5">
+                      {occupiedTables.map((tbl) => {
+                        const items = ordersByTable[tbl] || [];
+                        const tblTotal = items.reduce(
+                          (acc, it) => acc + it.sellingPrice * it.quantity,
+                          0
+                        );
+                        const checked = mergeSelectedTables.includes(tbl);
+                        return (
+                          <button
+                            key={tbl}
+                            type="button"
+                            aria-pressed={checked}
+                            onClick={() => handleToggleMergeSource(tbl)}
+                            className={`p-2 rounded-xl border text-left transition-all flex items-start justify-between gap-1.5 ${
+                              checked
+                                ? 'bg-amber-500/15 border-amber-500 text-neutral-100 ring-1 ring-amber-500/40'
+                                : 'bg-neutral-850 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold truncate">{tbl}</div>
+                              <div className="text-[10px] text-amber-400 font-semibold tabular-nums mt-0.5">
+                                {items.length} មុខ · {formatKHR(tblTotal)}
+                              </div>
+                            </div>
                             <span
-                              className={`font-bold tabular-nums ${
-                                isSelected ? 'text-neutral-950' : 'text-amber-400'
+                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 mt-0.5 ${
+                                checked
+                                  ? 'bg-amber-500 border-amber-500 text-neutral-950'
+                                  : 'border-neutral-600 bg-neutral-900'
                               }`}
                             >
-                              {formatKHR(tblTotal)}
+                              {checked && <Check className="w-3 h-3 stroke-[3]" />}
                             </span>
-                          ) : (
-                            <span
-                              className="font-semibold opacity-80"
-                              style={{
-                                color: isSelected
-                                  ? 'var(--t-accent-on-solid)'
-                                  : 'var(--t-emerald-text)',
-                              }}
-                            >
-                              ទំនេរ
-                            </span>
-                          )}
-                          {isSelected && <Check className="w-3 h-3 shrink-0" />}
-                        </div>
-                      </button>
-                    );
-                  })}
-              </div>
-            </div>
-
-            {/* Transfer Consequence Hint */}
-            {targetTableForTransfer && (
-              <div
-                className={`p-3 rounded-xl border text-xs space-y-1 ${
-                  (ordersByTable[targetTableForTransfer]?.length || 0) > 0
-                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                }`}
-              >
-                <div className="font-semibold flex items-center gap-1.5">
-                  <ArrowRight className="w-3.5 h-3.5" />
-                  <span>
-                    {(ordersByTable[targetTableForTransfer]?.length || 0) > 0
-                      ? `តុ "${targetTableForTransfer}" មានកុម្ម៉ង់ស្រាប់ (${ordersByTable[targetTableForTransfer]?.length} មុខ)៖`
-                      : `តុ "${targetTableForTransfer}" កំពុងទំនេរ៖`}
-                  </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <p className="text-[11px] leading-relaxed text-neutral-300">
-                  {(ordersByTable[targetTableForTransfer]?.length || 0) > 0
-                    ? `មុខម្ហូបទាំងអស់ចំនួន ${currentTableOrders.length} មុខពី "${currentTable}" នឹងត្រូវបូកបញ្ចូលគ្នា (Merge) ជាមួយកុម្ម៉ង់ចាស់ក្នុង "${targetTableForTransfer}" ហើយ "${currentTable}" នឹងទំនេរវិញ។`
-                    : `មុខម្ហូបទាំងអស់ចំនួន ${currentTableOrders.length} មុខ នឹងត្រូវរើទៅកាន់ "${targetTableForTransfer}" ទាំងស្រុង ហើយ "${currentTable}" នឹងទំនេរវិញ។`}
-                </p>
-              </div>
-            )}
 
-            {/* Action Buttons */}
-            <div className="flex items-center gap-2 pt-2 border-t border-neutral-800">
-              <button
-                type="button"
-                onClick={() => setIsTransferModalOpen(false)}
-                className="flex-1 px-3 py-2 rounded-xl border border-neutral-700 text-neutral-300 hover:bg-neutral-800 text-xs font-semibold transition-colors"
-              >
-                បោះបង់
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmTransfer}
-                disabled={!targetTableForTransfer || targetTableForTransfer === currentTable}
-                className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-neutral-950 text-xs font-bold transition-colors shadow-md shadow-amber-500/20"
-              >
-                <ArrowRightLeft className="w-3.5 h-3.5" />
-                <span>
-                  {targetTableForTransfer
-                    ? `ផ្ទេរទៅ ${targetTableForTransfer}`
-                    : 'សូមជ្រើសរើសតុ'}
-                </span>
-              </button>
-            </div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-neutral-200">
+                      ២. ដាក់ចូលតុគោលដៅ:
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setIsCreatingTransferTable(!isCreatingTransferTable)}
+                      className="text-amber-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1"
+                    >
+                      <PlusCircle className="w-3.5 h-3.5" />
+                      <span>បង្កើតតុថ្មី</span>
+                    </button>
+                  </div>
+
+                  {isCreatingTransferTable && (
+                    <form
+                      onSubmit={handleCreateAndSelectTransferTable}
+                      className="flex items-center gap-2 p-2 bg-neutral-850 rounded-xl border border-amber-500/40"
+                    >
+                      <input
+                        type="text"
+                        required
+                        autoFocus
+                        value={newTransferTableName}
+                        onChange={(e) => setNewTransferTableName(e.target.value)}
+                        placeholder="វាយឈ្មោះតុថ្មី (ឧ. តុ VIP ធំ)..."
+                        className="flex-1 bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-amber-500"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs rounded-lg whitespace-nowrap"
+                      >
+                        បង្កើត
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsCreatingTransferTable(false)}
+                        className="p-1 text-neutral-400 hover:text-neutral-200"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </form>
+                  )}
+
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto scrollbar-thin">
+                    {tablesList.map((tbl) => {
+                      const isTarget = targetTableForMerge === tbl;
+                      const isOccupied = (ordersByTable[tbl]?.length || 0) > 0;
+                      return (
+                        <button
+                          key={tbl}
+                          type="button"
+                          onClick={() => setTargetTableForMerge(tbl)}
+                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-all ${
+                            isTarget
+                              ? 'bg-amber-500 text-neutral-950 border-amber-400 shadow-sm'
+                              : isOccupied
+                              ? 'bg-neutral-850 text-amber-300 border-amber-500/40 hover:bg-neutral-800'
+                              : 'bg-neutral-850 text-emerald-300 border-neutral-800 hover:border-neutral-700'
+                          }`}
+                        >
+                          {tbl}
+                          {!isOccupied && ' (ទំនេរ)'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {targetTableForMerge && mergePreview.activeSourceTables.length > 0 && (
+                  <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between font-bold text-emerald-300">
+                      <span className="flex items-center gap-1.5">
+                        <GitMerge className="w-3.5 h-3.5" />
+                        <span>សង្ខេបក្រោយផ្គួប → {targetTableForMerge}</span>
+                      </span>
+                      <span className="tabular-nums text-emerald-200">
+                        {formatKHR(mergePreview.mergedTotalKhr)} ({formatUSD(mergePreview.mergedTotalKhr)})
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-300 leading-relaxed">
+                      ផ្គួបពីតុ៖ <span className="font-semibold text-neutral-100">{mergePreview.activeSourceTables.join(', ')}</span> → ចូលទៅ{' '}
+                      <span className="font-semibold text-amber-300">{targetTableForMerge}</span> · សរុប {mergePreview.mergedLineCount} មុខ ({mergePreview.mergedDishQty} ចាន)។ តុដើមនឹងត្រឡប់ទៅទំនេរវិញ។
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-2 border-t border-neutral-800">
+                  <button
+                    type="button"
+                    onClick={() => setIsTransferModalOpen(false)}
+                    className="flex-1 px-3 py-2.5 rounded-xl border border-neutral-700 text-neutral-300 hover:bg-neutral-800 text-xs font-semibold transition-colors"
+                  >
+                    បោះបង់
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmMerge}
+                    disabled={
+                      !targetTableForMerge ||
+                      mergePreview.activeSourceTables.length === 0 ||
+                      (mergeSelectedTables.length < 2 &&
+                        !(ordersByTable[targetTableForMerge]?.length || 0))
+                    }
+                    className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-neutral-950 text-xs font-bold transition-colors shadow-md shadow-amber-500/20"
+                  >
+                    <GitMerge className="w-3.5 h-3.5" />
+                    <span>
+                      {targetTableForMerge && mergePreview.activeSourceTables.length > 0
+                        ? `ផ្គួប ${mergePreview.activeSourceTables.length} តុ → ${targetTableForMerge}`
+                        : 'ជ្រើសយ៉ាងតិច ២ តុ'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
-      {/* Rename Table Modal */}
+      {/* Edit Table Modal (Rename + Safe Delete inside) */}
       {isRenameModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto overscroll-contain"
           onClick={() => setIsRenameModalOpen(false)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') setIsRenameModalOpen(false);
           }}
         >
           <div
-            className="relative w-full max-w-sm bg-neutral-900 border border-neutral-700 rounded-2xl shadow-2xl p-5 space-y-4"
+            className="relative w-full max-w-sm bg-neutral-900 border border-neutral-700 rounded-2xl shadow-2xl p-5 space-y-4 my-4 sm:my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
               <h3 className="text-base font-bold text-neutral-100 flex items-center gap-2">
                 <Edit2 className="w-4 h-4 text-amber-400" />
-                <span>កែប្រែឈ្មោះតុ</span>
+                <span>កែប្រែតុ</span>
               </h3>
               <button
                 type="button"
@@ -2282,7 +3003,7 @@ export default function POSView({
             <form onSubmit={handleRenameTableSubmit} className="space-y-3.5">
               {tablesList.length > 1 && (
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-neutral-300">ជ្រើសរើសតុដែលត្រូវកែ:</label>
+                  <label className="text-xs font-medium text-neutral-300">ជ្រើសរើសតុដែលត្រូវកែប្រែ:</label>
                   <select
                     value={tableToRename}
                     onChange={(e) => {
@@ -2336,10 +3057,34 @@ export default function POSView({
                   className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 text-xs font-bold transition-colors shadow-md shadow-amber-500/20"
                 >
                   <Check className="w-4 h-4" />
-                  <span>រក្សាទុក</span>
+                  <span>រក្សាទុកឈ្មោះ</span>
                 </button>
               </div>
             </form>
+
+            {/* Safe Delete Table Action inside Edit Table Modal */}
+            <div className="pt-3 border-t border-neutral-800 space-y-2">
+              <p className="text-[11px] text-neutral-400">
+                ចង់លុបតុនេះចេញពីប្រព័ន្ធមែនទេ? (មានសារបញ្ជាក់មុនពេលលុប)
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = tableToRename;
+                  setIsRenameModalOpen(false);
+                  handleRequestDeleteTable(target);
+                }}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors"
+                style={{
+                  backgroundColor: 'var(--t-rose-soft)',
+                  borderColor: 'var(--t-rose-border)',
+                  color: 'var(--t-rose-text)',
+                }}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>លុបតុ &quot;{tableToRename}&quot;</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

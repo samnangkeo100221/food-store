@@ -142,69 +142,80 @@ export async function POST(req: NextRequest) {
       });
     const orderRows = Array.from(ordersMap.values());
 
-    const upsertTasks = [];
+    const chunkedUpsert = async (
+      table: string,
+      rows: Array<Record<string, unknown>>,
+      onConflict: string,
+      ignoreMissingTable = false,
+      fallbackRows?: Array<Record<string, unknown>>
+    ): Promise<{ error: { code?: string; message?: string } | null }> => {
+      for (let i = 0; i < rows.length; i += 100) {
+        const batch = rows.slice(i, i + 100);
+        let res = await supabase.from(table).upsert(batch, { onConflict });
+        if (res.error && fallbackRows && isMissingColumnError(res.error)) {
+          res = await supabase
+            .from(table)
+            .upsert(fallbackRows.slice(i, i + 100), { onConflict });
+        }
+        if (res.error) {
+          if (ignoreMissingTable && isMissingTableError(res.error)) {
+            return { error: null };
+          }
+          return { error: res.error };
+        }
+      }
+      return { error: null };
+    };
+
+    const upsertTasks: Array<Promise<{ error: { code?: string; message?: string } | null }>> = [];
     if (tables.length > 0) {
       upsertTasks.push(
-        supabase
-          .from('pos_tables')
-          .upsert(
-            tables.map((name, idx) => ({ branch_id: branchId, name, sort_order: idx })),
-            { onConflict: 'branch_id,name' }
-          )
+        chunkedUpsert(
+          'pos_tables',
+          tables.map((name, idx) => ({ branch_id: branchId, name, sort_order: idx })),
+          'branch_id,name'
+        )
       );
     }
     if (uniqueFoods.length > 0) {
       upsertTasks.push(
-        supabase
-          .from('pos_foods')
-          .upsert(
-            uniqueFoods.map((f) => mapDomainFoodToDb(f, branchId)),
-            { onConflict: 'branch_id,id' }
-          )
+        chunkedUpsert(
+          'pos_foods',
+          uniqueFoods.map((f) => mapDomainFoodToDb(f, branchId) as Record<string, unknown>),
+          'branch_id,id'
+        )
       );
     }
     if (orderRows.length > 0) {
       upsertTasks.push(
-        supabase
-          .from('pos_table_orders')
-          .upsert(orderRows, { onConflict: 'branch_id,table_name' })
+        chunkedUpsert(
+          'pos_table_orders',
+          orderRows as unknown as Array<Record<string, unknown>>,
+          'branch_id,table_name'
+        )
       );
     }
     if (uniqueReceipts.length > 0) {
       upsertTasks.push(
-        (async () => {
-          const initial = await supabase
-            .from('pos_receipts')
-            .upsert(
-              uniqueReceipts.map((r) => mapDomainReceiptToDb(r, branchId)),
-              { onConflict: 'branch_id,id' }
-            );
-          if (initial.error && isMissingColumnError(initial.error)) {
-            return supabase
-              .from('pos_receipts')
-              .upsert(
-                uniqueReceipts.map((r) => mapDomainReceiptToDbLegacy(r, branchId)),
-                { onConflict: 'branch_id,id' }
-              );
-          }
-          return initial;
-        })()
+        chunkedUpsert(
+          'pos_receipts',
+          uniqueReceipts.map((r) => mapDomainReceiptToDb(r, branchId) as Record<string, unknown>),
+          'branch_id,id',
+          false,
+          uniqueReceipts.map(
+            (r) => mapDomainReceiptToDbLegacy(r, branchId) as Record<string, unknown>
+          )
+        )
       );
     }
     if (uniqueExpenses.length > 0) {
       upsertTasks.push(
-        (async () => {
-          const res = await supabase
-            .from('pos_expenses')
-            .upsert(
-              uniqueExpenses.map((e) => mapDomainExpenseToDb(e, branchId)),
-              { onConflict: 'branch_id,id' }
-            );
-          if (res.error && isMissingTableError(res.error)) {
-            return { error: null };
-          }
-          return res;
-        })()
+        chunkedUpsert(
+          'pos_expenses',
+          uniqueExpenses.map((e) => mapDomainExpenseToDb(e, branchId) as Record<string, unknown>),
+          'branch_id,id',
+          true
+        )
       );
     }
 
@@ -212,8 +223,29 @@ export async function POST(req: NextRequest) {
     const firstUpsertErr = upsertResults.find((r) => r.error)?.error;
     if (firstUpsertErr) {
       console.error('Supabase POST /sync upsert error:', firstUpsertErr.message);
+      if (isMissingTableError(firstUpsertErr)) {
+        return NextResponse.json(
+          {
+            code: 'schema_missing',
+            error: 'Supabase tables are missing. Please run the SQL schema first.',
+          },
+          { status: 422 }
+        );
+      }
+      if (
+        firstUpsertErr.code === '42501' ||
+        (firstUpsertErr.message || '').toLowerCase().includes('permission denied')
+      ) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
+        );
+      }
       return NextResponse.json(
-        { error: 'Failed to save local data to Supabase.' },
+        { code: 'db_error', error: 'Failed to save local data to Supabase.' },
         { status: 500 }
       );
     }

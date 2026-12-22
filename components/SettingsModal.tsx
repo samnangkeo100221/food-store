@@ -6,6 +6,10 @@ import { THEME_LIST } from '@/lib/theme';
 import PWAInstallButton from './PWAInstallButton';
 import AccountManagerSection from './AccountManagerSection';
 import StoreScheduleSection from './StoreScheduleSection';
+import SupabaseTransferSection, {
+  type TransferCounts,
+  type TransferResult,
+} from './SupabaseTransferSection';
 import type { PublicAccount } from '@/lib/auth-types';
 import {
   Check,
@@ -51,6 +55,10 @@ interface SettingsModalProps {
   pendingSyncCount?: number;
   isFlushingQueue?: boolean;
   onRetryQueue?: () => void;
+  localCounts?: TransferCounts;
+  lastTransferResult?: TransferResult | null;
+  onTransferLocalToSupabase?: (mode: 'merge' | 'mirror') => void;
+  onTransferBackupToSupabase?: (file: File, mode: 'merge' | 'mirror') => void;
 }
 
 export function getThemeIcon(mode: ThemeMode, className = 'w-4 h-4') {
@@ -89,6 +97,10 @@ export default function SettingsModal({
   pendingSyncCount = 0,
   isFlushingQueue = false,
   onRetryQueue,
+  localCounts = { tables: 0, foods: 0, orders: 0, receipts: 0, expenses: 0 },
+  lastTransferResult = null,
+  onTransferLocalToSupabase,
+  onTransferBackupToSupabase,
 }: SettingsModalProps) {
   const [copiedSql, setCopiedSql] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -179,6 +191,20 @@ export default function SettingsModal({
 
         {/* Install App (PWA) Section */}
         <PWAInstallButton variant="card" />
+
+        {/* Transfer Data to Supabase Section */}
+        <SupabaseTransferSection
+          cloudStatus={cloudStatus}
+          activeBranchId={activeBranchId}
+          activeBranchLabel={activeBranchLabel}
+          isSyncing={isSyncing}
+          localCounts={localCounts}
+          lastTransferResult={lastTransferResult}
+          onTransferLocal={onTransferLocalToSupabase}
+          onTransferBackupFile={onTransferBackupToSupabase}
+          onCopySql={handleCopySql}
+          copiedSql={copiedSql}
+        />
 
         {/* Cloud Sync (Multi-device Supabase) Section */}
         <div

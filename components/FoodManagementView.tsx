@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { FoodItem } from '@/lib/types';
 import { formatKHR, formatUSD, extractInitialLetter, createFoodPlaceholderSvg } from '@/lib/data';
 import CameraModal from './CameraModal';
 import ConfirmDialog from './ConfirmDialog';
+import CategoryManagerModal from './CategoryManagerModal';
+import { DEFAULT_FOOD_CATEGORIES, mergeFoodCategories } from '@/lib/food-categories';
 import {
   Plus,
   Edit2,
@@ -18,12 +20,17 @@ import {
   Image as ImageIcon,
   Sparkles,
   ArrowUpDown,
+  Layers,
 } from 'lucide-react';
 
 type FoodSortOption = 'default' | 'price_asc' | 'price_desc' | 'name_asc' | 'name_desc';
 
 interface FoodManagementViewProps {
   foodItems: FoodItem[];
+  categoriesList?: string[];
+  onAddCategory?: (name: string) => { ok: boolean; error?: string };
+  onRenameCategory?: (oldName: string, newName: string) => { ok: boolean; error?: string };
+  onDeleteCategory?: (name: string, fallbackCategory?: string) => { ok: boolean; error?: string };
   onAddFood: (food: FoodItem) => void;
   onUpdateFood: (food: FoodItem) => void;
   onDeleteFood: (id: string) => void;
@@ -32,6 +39,10 @@ interface FoodManagementViewProps {
 
 export default function FoodManagementView({
   foodItems,
+  categoriesList,
+  onAddCategory,
+  onRenameCategory,
+  onDeleteCategory,
   onAddFood,
   onUpdateFood,
   onDeleteFood,
@@ -63,12 +74,87 @@ export default function FoodManagementView({
   const [selectedCategory, setSelectedCategory] = useState('ទាំងអស់');
   const [sortBy, setSortBy] = useState<FoodSortOption>('default');
 
-  // Existing categories
+  // Category manager modal state
+  const [isCategoryManagerOpen, setIsCategoryManagerOpen] = useState(false);
+
+  // Track actual visible viewport height so the modal stays fully scrollable above the mobile soft keyboard
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isModalOpen || typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    let rafId: number | null = null;
+    const update = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        setViewportHeight(vv ? Math.round(vv.height) : window.innerHeight);
+      });
+    };
+    update();
+    if (vv) {
+      vv.addEventListener('resize', update);
+      vv.addEventListener('scroll', update);
+      return () => {
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        vv.removeEventListener('resize', update);
+        vv.removeEventListener('scroll', update);
+      };
+    }
+    window.addEventListener('resize', update);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', update);
+    };
+  }, [isModalOpen]);
+
+  const handleFieldFocus = (e: React.FocusEvent<HTMLInputElement | HTMLSelectElement>) => {
+    const el = e.currentTarget;
+    window.setTimeout(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 180);
+  };
+
+  // Existing categories (shared with POSView when provided)
   const categories = useMemo(() => {
-    const defaultCats = ['បាយ និង ឆា', 'ស៊ុប និង សម្ល', 'គុយទាវ និង មី', 'ភេសជ្ជៈ', 'បង្អែម'];
-    const uniqueFromItems = Array.from(new Set(foodItems.map((f) => f.category)));
-    return Array.from(new Set([...defaultCats, ...uniqueFromItems]));
-  }, [foodItems]);
+    if (categoriesList && categoriesList.length > 0) {
+      return mergeFoodCategories(categoriesList, foodItems);
+    }
+    return mergeFoodCategories(DEFAULT_FOOD_CATEGORIES, foodItems);
+  }, [categoriesList, foodItems]);
+
+  const handleManagedAddCategory = (newCatName: string) => {
+    if (onAddCategory) {
+      return onAddCategory(newCatName);
+    }
+    return { ok: false, error: 'មិនអាចរក្សាទុកប្រភេទថ្មីបានទេ។' };
+  };
+
+  const handleManagedRenameCategory = (oldName: string, newName: string) => {
+    if (!onRenameCategory) {
+      return { ok: false, error: 'មិនអាចកែប្រែប្រភេទបានទេ។' };
+    }
+    const res = onRenameCategory(oldName, newName);
+    if (res.ok) {
+      const cleanedNew = newName.trim().replace(/\s+/g, ' ');
+      if (selectedCategory === oldName) setSelectedCategory(cleanedNew);
+      if (category === oldName) setCategory(cleanedNew);
+    }
+    return res;
+  };
+
+  const handleManagedDeleteCategory = (targetName: string, fallbackCategory?: string) => {
+    if (!onDeleteCategory) {
+      return { ok: false, error: 'មិនអាចលុបប្រភេទបានទេ។' };
+    }
+    const res = onDeleteCategory(targetName, fallbackCategory);
+    if (res.ok) {
+      if (selectedCategory === targetName) setSelectedCategory('ទាំងអស់');
+      if (category === targetName) {
+        setCategory(fallbackCategory || categories.find((c) => c !== targetName) || DEFAULT_FOOD_CATEGORIES[0]);
+      }
+    }
+    return res;
+  };
 
   // Open modal for new food
   const handleOpenAdd = () => {
@@ -132,6 +218,9 @@ export default function FoodManagementView({
     if (!name.trim()) return;
 
     const effectiveCategory = isCustomCategory && customCategory.trim() ? customCategory.trim() : category;
+    if (isCustomCategory && customCategory.trim() && onAddCategory) {
+      onAddCategory(effectiveCategory);
+    }
     const effectiveInitialLetter = initialLetter.trim() || extractInitialLetter(name);
     const effectiveImage = image || createFoodPlaceholderSvg(name, effectiveCategory, '#b45309');
 
@@ -208,8 +297,19 @@ export default function FoodManagementView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onAddCategory && (
+            <button
+              type="button"
+              onClick={() => setIsCategoryManagerOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-100 font-semibold text-xs sm:text-sm transition-colors whitespace-nowrap"
+            >
+              <Layers className="w-4 h-4 text-amber-400" />
+              <span>គ្រប់គ្រងប្រភេទ</span>
+            </button>
+          )}
           <button
+            type="button"
             onClick={handleOpenAdd}
             className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs sm:text-sm transition-colors shadow-md shadow-amber-500/20 whitespace-nowrap"
           >
@@ -391,25 +491,40 @@ export default function FoodManagementView({
         </div>
       </div>
 
-      {/* Add / Edit Food Modal */}
+      {/* Add / Edit Food Modal (Mobile-keyboard-safe scrollable layout) */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="relative w-full max-w-lg bg-neutral-900 border border-neutral-700 rounded-2xl shadow-2xl p-6 my-8 space-y-5">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
+        <div
+          className="fixed inset-x-0 top-0 z-[70] flex flex-col justify-start sm:justify-center items-center bg-black/80 backdrop-blur-sm p-2.5 sm:p-4 overflow-hidden"
+          style={{ height: viewportHeight ? `${viewportHeight}px` : '100dvh' }}
+          onClick={() => setIsModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-lg bg-neutral-900 border border-neutral-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            style={{
+              maxHeight: viewportHeight ? `${Math.max(260, viewportHeight - 20)}px` : 'calc(100dvh - 1.25rem)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Pinned Modal Header */}
+            <div className="shrink-0 flex items-center justify-between border-b border-neutral-800 px-4 sm:px-6 py-3 bg-neutral-900">
               <h3 className="text-base font-bold text-neutral-100">
                 {isEditing ? 'កែប្រែមុខម្ហូប' : 'បញ្ចូលមុខម្ហូបថ្មី'}
               </h3>
               <button
+                type="button"
                 onClick={() => setIsModalOpen(false)}
                 className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 transition-colors"
+                aria-label="បិទ"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Modal Form */}
-            <form onSubmit={handleSubmit} className="space-y-4">
+            {/* Internally Scrollable Form Body */}
+            <form
+              onSubmit={handleSubmit}
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 pb-10 space-y-4 scrollbar-thin"
+            >
               {/* Row 1: Name & Initial Letter */}
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div className="sm:col-span-3 space-y-1">
@@ -420,9 +535,10 @@ export default function FoodManagementView({
                     type="text"
                     required
                     value={name}
+                    onFocus={handleFieldFocus}
                     onChange={(e) => handleNameChange(e.target.value)}
                     placeholder="ឧ. បាយឆាសាច់គោ, អាម៉ុកត្រី..."
-                    className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-neutral-100 focus:outline-none focus:border-amber-500"
+                    className="w-full scroll-mt-16 bg-neutral-850 border border-neutral-700 rounded-xl px-3.5 py-2.5 text-sm text-neutral-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>
 
@@ -443,15 +559,27 @@ export default function FoodManagementView({
 
               {/* Row 2: Category */}
               <div className="space-y-1">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-medium text-neutral-300">ប្រភេទ (Category):</label>
-                  <button
-                    type="button"
-                    onClick={() => setIsCustomCategory(!isCustomCategory)}
-                    className="text-[11px] text-amber-400 hover:underline"
-                  >
-                    {isCustomCategory ? 'ជ្រើសរើសពីបញ្ជី' : '+ បង្កើតប្រភេទថ្មី'}
-                  </button>
+                  <div className="flex items-center gap-2.5">
+                    {onAddCategory && (
+                      <button
+                        type="button"
+                        onClick={() => setIsCategoryManagerOpen(true)}
+                        className="text-[11px] text-neutral-300 hover:text-amber-400 flex items-center gap-1"
+                      >
+                        <Layers className="w-3 h-3" />
+                        <span>គ្រប់គ្រង</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsCustomCategory(!isCustomCategory)}
+                      className="text-[11px] text-amber-400 hover:underline"
+                    >
+                      {isCustomCategory ? 'ជ្រើសរើសពីបញ្ជី' : '+ បង្កើតប្រភេទថ្មី'}
+                    </button>
+                  </div>
                 </div>
                 {isCustomCategory ? (
                   <input
@@ -538,11 +666,14 @@ export default function FoodManagementView({
                   <label className="text-xs font-medium text-neutral-300">ថ្លៃដើម (Cost Price ៛):</label>
                   <input
                     type="number"
-                    step="500"
+                    inputMode="numeric"
+                    step="1"
                     min="0"
-                    value={costPrice}
-                    onChange={(e) => setCostPrice(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-neutral-100 tabular-nums focus:outline-none focus:border-amber-500"
+                    value={costPrice === 0 ? '' : costPrice}
+                    placeholder="0"
+                    onFocus={handleFieldFocus}
+                    onChange={(e) => setCostPrice(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full scroll-mt-16 bg-neutral-850 border border-neutral-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-neutral-100 tabular-nums focus:outline-none focus:border-amber-500"
                   />
                   <span className="text-[10px] text-neutral-500">{formatUSD(costPrice)}</span>
                 </div>
@@ -553,12 +684,15 @@ export default function FoodManagementView({
                   </label>
                   <input
                     type="number"
-                    step="500"
+                    inputMode="numeric"
+                    step="1"
                     min="0"
                     required
-                    value={sellingPrice}
-                    onChange={(e) => setSellingPrice(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-amber-400 font-bold tabular-nums focus:outline-none focus:border-amber-500"
+                    value={sellingPrice === 0 ? '' : sellingPrice}
+                    placeholder="0"
+                    onFocus={handleFieldFocus}
+                    onChange={(e) => setSellingPrice(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full scroll-mt-16 bg-neutral-850 border border-neutral-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-amber-400 font-bold tabular-nums focus:outline-none focus:border-amber-500"
                   />
                   <span className="text-[10px] text-neutral-500">{formatUSD(sellingPrice)}</span>
                 </div>
@@ -626,6 +760,19 @@ export default function FoodManagementView({
         }}
         onCancel={() => setPendingDeleteFood(null)}
       />
+
+      {/* Category Manager Modal */}
+      {onAddCategory && (
+        <CategoryManagerModal
+          isOpen={isCategoryManagerOpen}
+          categories={categories}
+          foodItems={foodItems}
+          onClose={() => setIsCategoryManagerOpen(false)}
+          onAddCategory={handleManagedAddCategory}
+          onRenameCategory={handleManagedRenameCategory}
+          onDeleteCategory={handleManagedDeleteCategory}
+        />
+      )}
     </div>
   );
 }

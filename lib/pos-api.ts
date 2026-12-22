@@ -40,6 +40,8 @@ export interface OwnerOverviewResponse {
 export interface SyncPushResult {
   ok: boolean;
   branchId?: BranchId;
+  mode?: 'mirror' | 'merge';
+  code?: string;
   syncedAt?: number;
   counts?: { tables: number; foods: number; orders: number; receipts: number; expenses?: number };
   deleted?: { tables: number; foods: number; orders: number; receipts: number; expenses?: number };
@@ -425,13 +427,18 @@ export async function cloudPushSnapshot(
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ branchId, ...payload, mode }),
   });
-  const data = (await res.json().catch(() => ({}))) as SyncPushResult;
+  const data = (await res.json().catch(() => ({}))) as SyncPushResult & { configured?: boolean };
   if (!res.ok) {
-    return { ok: false, error: data.error };
+    return {
+      ok: false,
+      code: data.code || (data.configured === false ? 'not_configured' : undefined),
+      error: data.error,
+    };
   }
   return {
     ok: Boolean(data.ok),
     branchId: data.branchId,
+    mode: data.mode,
     syncedAt: data.syncedAt,
     counts: data.counts,
     deleted: data.deleted,
