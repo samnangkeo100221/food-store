@@ -252,3 +252,15 @@ export function isMissingTableError(err: { code?: string; message?: string } | n
   const msg = (err.message || '').toLowerCase();
   return msg.includes('does not exist') || msg.includes('could not find the table');
 }
+
+export function isPermissionDeniedError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === '42501' || err.code === 'PGRST301' || err.code === '401') return true;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    msg.includes('permission denied') ||
+    msg.includes('row-level security') ||
+    msg.includes('insufficient privilege') ||
+    msg.includes('invalid api key')
+  );
+}

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   getSupabaseServerClient,
   isMissingColumnError,
+  isPermissionDeniedError,
   mapDomainReceiptToDb,
   mapDomainReceiptToDbLegacy,
 } from '@/lib/supabase-server';
@@ -42,6 +43,15 @@ export async function POST(req: NextRequest) {
     }
 
     if (error) {
+      if (isPermissionDeniedError(error)) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission on pos_receipts (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
+        );
+      }
       console.error('Supabase POST /receipts error:', error.message);
       return NextResponse.json({ error: 'Failed to save receipt.' }, { status: 500 });
     }

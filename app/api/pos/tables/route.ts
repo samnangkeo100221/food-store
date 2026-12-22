@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseServerClient } from '@/lib/supabase-server';
+import { getSupabaseServerClient, isPermissionDeniedError } from '@/lib/supabase-server';
 import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
 import { sanitizeNumber, sanitizeTableName } from '@/lib/pos-validation';
 
@@ -44,6 +44,15 @@ export async function POST(req: NextRequest) {
       );
 
     if (error) {
+      if (isPermissionDeniedError(error)) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission on pos_tables (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
+        );
+      }
       console.error('Supabase POST /tables error:', error.message);
       return NextResponse.json({ error: 'Failed to save table.' }, { status: 500 });
     }
@@ -83,7 +92,17 @@ export async function DELETE(req: NextRequest) {
     ]);
 
     if (tblDel.error || ordDel.error) {
-      console.error('Supabase DELETE /tables error:', tblDel.error?.message || ordDel.error?.message);
+      const errObj = tblDel.error || ordDel.error;
+      if (isPermissionDeniedError(errObj)) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission on pos_tables (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
+        );
+      }
+      console.error('Supabase DELETE /tables error:', errObj?.message);
       return NextResponse.json({ error: 'Failed to delete table.' }, { status: 500 });
     }
     return NextResponse.json({ ok: true, name: tableName, branchId });
@@ -124,6 +143,15 @@ export async function PATCH(req: NextRequest) {
       .limit(1);
 
     if (dupErr) {
+      if (isPermissionDeniedError(dupErr)) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission on pos_tables (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
+        );
+      }
       console.error('Supabase PATCH /tables duplicate check error:', dupErr.message);
       return NextResponse.json({ error: 'Failed to check table name.' }, { status: 500 });
     }
@@ -145,6 +173,15 @@ export async function PATCH(req: NextRequest) {
         .eq('branch_id', branchId)
         .eq('name', oldName);
       if (updateErr) {
+        if (isPermissionDeniedError(updateErr)) {
+          return NextResponse.json(
+            {
+              code: 'auth_error',
+              error: 'Supabase denied permission on pos_tables (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+            },
+            { status: 403 }
+          );
+        }
         console.error('Supabase PATCH /tables update error:', updateErr.message);
         return NextResponse.json({ error: 'Failed to rename table.' }, { status: 500 });
       }
@@ -163,6 +200,15 @@ export async function PATCH(req: NextRequest) {
           { onConflict: 'branch_id,name' }
         );
       if (insertErr) {
+        if (isPermissionDeniedError(insertErr)) {
+          return NextResponse.json(
+            {
+              code: 'auth_error',
+              error: 'Supabase denied permission on pos_tables (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+            },
+            { status: 403 }
+          );
+        }
         console.error('Supabase PATCH /tables upsert error:', insertErr.message);
         return NextResponse.json({ error: 'Failed to rename table.' }, { status: 500 });
       }
@@ -183,6 +229,15 @@ export async function PATCH(req: NextRequest) {
         .eq('branch_id', branchId)
         .eq('table_name', oldName);
       if (orderUpdateErr) {
+        if (isPermissionDeniedError(orderUpdateErr)) {
+          return NextResponse.json(
+            {
+              code: 'auth_error',
+              error: 'Supabase denied permission on pos_table_orders (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+            },
+            { status: 403 }
+          );
+        }
         console.error('Supabase PATCH /tables order update error:', orderUpdateErr.message);
         return NextResponse.json({ error: 'Failed to rename table order.' }, { status: 500 });
       }

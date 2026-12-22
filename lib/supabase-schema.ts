@@ -128,11 +128,13 @@ alter table public.pos_table_orders enable row level security;
 alter table public.pos_receipts enable row level security;
 alter table public.pos_expenses enable row level security;
 grant usage on schema public to service_role;
-grant all on table
+grant all privileges on table
   public.pos_accounts,
   public.pos_tables,
   public.pos_foods,
   public.pos_table_orders,
   public.pos_receipts,
   public.pos_expenses
-to service_role;`;
+to service_role;
+grant usage, select on all sequences in schema public to service_role;
+notify pgrst, 'reload schema';`;

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseServerClient } from '@/lib/supabase-server';
+import { getSupabaseServerClient, isPermissionDeniedError } from '@/lib/supabase-server';
 import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
 import { sanitizeOrderItems, sanitizeTableName } from '@/lib/pos-validation';
 
@@ -37,6 +37,15 @@ export async function PUT(req: NextRequest) {
     );
 
     if (error) {
+      if (isPermissionDeniedError(error)) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission on pos_table_orders (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
+        );
+      }
       console.error('Supabase PUT /orders error:', error.message);
       return NextResponse.json({ error: 'Failed to save table order.' }, { status: 500 });
     }

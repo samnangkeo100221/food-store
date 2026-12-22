@@ -1584,6 +1584,7 @@ export default function HomePage() {
           <>
             {currentView === 'pos' && (
               <POSView
+                branchKey={activeBranch}
                 foodItems={foodItems}
                 categoriesList={foodCategories}
                 ordersByTable={ordersByTable}

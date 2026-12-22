@@ -1,12 +1,20 @@
 'use client';
 
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { FoodItem, OrderItem, SaleReceipt } from '@/lib/types';
 import { KHR_PER_USD, formatKHR, formatUSD } from '@/lib/data';
 import { getWeeklyBestSellers } from '@/lib/pos-analytics';
 import { DEFAULT_FOOD_CATEGORIES, mergeFoodCategories } from '@/lib/food-categories';
 import { computeMergedTablesSummary, mergeOrderItems } from '@/lib/table-operations';
+import {
+  getVacantLevelMeta,
+  hasVacantSinceChanged,
+  loadVacantSince,
+  reconcileVacantSince,
+  renameVacantSinceKey,
+  saveVacantSince,
+} from '@/lib/table-idle';
 import ConfirmDialog from './ConfirmDialog';
 import {
   Plus,
@@ -46,6 +54,7 @@ import {
   Calculator,
   Utensils,
   GitMerge,
+  Clock,
 } from 'lucide-react';
 
 function getCategoryIcon(category: string, className = 'w-3.5 h-3.5') {
@@ -66,6 +75,7 @@ function getCategoryIcon(category: string, className = 'w-3.5 h-3.5') {
 }
 
 interface POSViewProps {
+  branchKey?: string | null;
   foodItems: FoodItem[];
   categoriesList?: string[];
   ordersByTable: Record<string, OrderItem[]>;
@@ -90,6 +100,7 @@ type PendingConfirmAction =
   | { type: 'clear-table'; tableName: string; itemCount: number };
 
 export default function POSView({
+  branchKey = null,
   foodItems,
   categoriesList,
   ordersByTable,
@@ -110,6 +121,35 @@ export default function POSView({
   const tablesList = externalTablesList ?? localTablesList;
   const [newTableName, setNewTableName] = useState('');
   const [isAddingTable, setIsAddingTable] = useState(false);
+
+  // Track how long each vacant table has been idle (color-coded for floor turnover)
+  const [vacantSince, setVacantSince] = useState<Record<string, number>>({});
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
+  const loadedBranchRef = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowTs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const tid = window.setTimeout(() => {
+      const branchChanged = loadedBranchRef.current !== branchKey;
+      const now = Date.now();
+      setNowTs(now);
+      setVacantSince((prev) => {
+        const base = branchChanged ? loadVacantSince(branchKey) : prev;
+        loadedBranchRef.current = branchKey;
+        const next = reconcileVacantSince(base, tablesList, ordersByTable, now, salesReceipts);
+        if (!branchChanged && !hasVacantSinceChanged(prev, next)) return prev;
+        saveVacantSince(next, branchKey);
+        return next;
+      });
+    }, 0);
+    return () => window.clearTimeout(tid);
+  }, [branchKey, tablesList, ordersByTable, salesReceipts]);
 
   // Confirm dialog state (for add table, delete table, clear table)
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction | null>(null);
@@ -497,6 +537,11 @@ export default function POSView({
       }
     }
 
+    setVacantSince((prev) => {
+      const next = renameVacantSinceKey(prev, oldName, trimmed);
+      if (next !== prev) saveVacantSince(next, branchKey);
+      return next;
+    });
     setIsRenameModalOpen(false);
     setRenameError('');
     showToast(`បានកែប្រែឈ្មោះ "${oldName}" ទៅជា "${trimmed}" រួចរាល់!`);
@@ -950,6 +995,31 @@ export default function POSView({
           </div>
         </div>
 
+        {/* Compact Idle-Time Color Legend for Vacant Tables */}
+        {tablesList.length > 0 && tablesList.length - overallStats.occupied > 0 && (
+          <div
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1.5 text-[10px] font-semibold"
+            style={{ color: 'var(--t-text-muted)' }}
+          >
+            <span className="inline-flex items-center gap-1">
+              <Clock className="w-3 h-3 opacity-80" />
+              <span>រយៈពេលតុទំនេរ៖</span>
+            </span>
+            <span className="inline-flex items-center gap-1" style={{ color: 'var(--t-emerald-text)' }}>
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--t-emerald)' }} />
+              <span>&lt;15 នាទី (ថ្មី)</span>
+            </span>
+            <span className="inline-flex items-center gap-1" style={{ color: 'var(--t-sky-text)' }}>
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--t-sky)' }} />
+              <span>15–44 នាទី</span>
+            </span>
+            <span className="inline-flex items-center gap-1" style={{ color: 'var(--t-rose-text)' }}>
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--t-rose)' }} />
+              <span>45+ នាទី (យូរពេក)</span>
+            </span>
+          </div>
+        )}
+
         {/* Enhanced Interactive Table Cards Strip */}
         <div className="flex items-stretch gap-2.5 overflow-x-auto py-2 px-1.5 scrollbar-thin">
           {tablesList.length === 0 ? (
@@ -965,6 +1035,53 @@ export default function POSView({
               const totalDishes = items.reduce((acc, it) => acc + it.quantity, 0);
               const hasNotes = items.some((it) => Boolean(it.note && it.note.trim()));
               const staggerDelay = `${(idx % 5) * 0.45}s`;
+              const vacantMeta = !isOccupied ? getVacantLevelMeta(vacantSince[tbl], nowTs) : null;
+              const isVacantLong = vacantMeta?.level === 'long';
+              const isVacantWaiting = vacantMeta?.level === 'waiting';
+
+              const vacantCardStyle = isVacantLong
+                ? {
+                    backgroundColor: 'var(--t-rose-soft)',
+                    borderColor: 'var(--t-rose-border)',
+                    color: 'var(--t-text-primary)',
+                  }
+                : isVacantWaiting
+                ? {
+                    backgroundColor: 'var(--t-sky-soft)',
+                    borderColor: 'var(--t-sky-border)',
+                    color: 'var(--t-text-primary)',
+                  }
+                : {
+                    backgroundColor: 'var(--t-emerald-soft)',
+                    borderColor: 'var(--t-emerald-border)',
+                    color: 'var(--t-text-primary)',
+                  };
+
+              const vacantBadgeStyle = isVacantLong
+                ? {
+                    backgroundColor: 'var(--t-surface-card)',
+                    borderColor: 'var(--t-rose-border)',
+                    color: 'var(--t-rose-text)',
+                  }
+                : isVacantWaiting
+                ? {
+                    backgroundColor: 'var(--t-surface-card)',
+                    borderColor: 'var(--t-sky-border)',
+                    color: 'var(--t-sky-text)',
+                  }
+                : {
+                    backgroundColor: 'var(--t-surface-card)',
+                    borderColor: 'var(--t-emerald-border)',
+                    color: 'var(--t-emerald-text)',
+                  };
+
+              const vacantTextColor = isSelected
+                ? 'var(--t-accent-on-solid)'
+                : isVacantLong
+                ? 'var(--t-rose-text)'
+                : isVacantWaiting
+                ? 'var(--t-sky-text)'
+                : 'var(--t-emerald-text)';
 
               return (
                 <div
@@ -992,11 +1109,7 @@ export default function POSView({
                           color: 'var(--t-text-primary)',
                           animationDelay: staggerDelay,
                         }
-                      : {
-                          backgroundColor: 'var(--t-surface-nested)',
-                          borderColor: 'var(--t-border-strong)',
-                          color: 'var(--t-text-primary)',
-                        }
+                      : vacantCardStyle
                   }
                 >
                   <button
@@ -1010,7 +1123,7 @@ export default function POSView({
                     title={`${tbl}${
                       isOccupied
                         ? ` · កំពុងមានភ្ញៀវ · ${items.length} មុខ (${totalDishes} ចាន) · ${formatKHR(tableTotal)}${hasNotes ? ' · មានកំណត់ចំណាំ' : ''}`
-                        : ' · ទំនេរ (រួចរាល់ទទួលភ្ញៀវ)'
+                        : ` · ${vacantMeta?.descriptionKh || 'ទំនេរ (រួចរាល់ទទួលភ្ញៀវ)'}`
                     }`}
                     className="flex items-center gap-2.5 pl-2.5 pr-1.5 py-2 text-left min-w-[126px]"
                   >
@@ -1030,15 +1143,13 @@ export default function POSView({
                               borderColor: 'var(--t-amber-border)',
                               color: 'var(--t-amber-text)',
                             }
-                          : {
-                              backgroundColor: 'var(--t-emerald-soft)',
-                              borderColor: 'var(--t-emerald-border)',
-                              color: 'var(--t-emerald-text)',
-                            }
+                          : vacantBadgeStyle
                       }
                     >
                       {isOccupied ? (
                         <UtensilsCrossed className="w-4 h-4" />
+                      ) : isVacantLong ? (
+                        <Clock className="w-4 h-4" />
                       ) : (
                         <Armchair className="w-4 h-4" />
                       )}
@@ -1047,6 +1158,15 @@ export default function POSView({
                           className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full animate-pulse border-2"
                           style={{
                             backgroundColor: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-amber)',
+                            borderColor: isSelected ? 'var(--t-accent)' : 'var(--t-surface-card)',
+                          }}
+                        />
+                      )}
+                      {!isOccupied && isVacantLong && (
+                        <span
+                          className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full animate-pulse border-2"
+                          style={{
+                            backgroundColor: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-rose)',
                             borderColor: isSelected ? 'var(--t-accent)' : 'var(--t-surface-card)',
                           }}
                         />
@@ -1087,13 +1207,15 @@ export default function POSView({
                         </div>
                       ) : (
                         <div
-                          className="flex items-center gap-1 text-[10px] font-semibold leading-none"
-                          style={{
-                            color: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-emerald-text)',
-                          }}
+                          className="flex items-center gap-1 text-[10px] font-semibold leading-none tabular-nums"
+                          style={{ color: vacantTextColor }}
                         >
-                          <CheckCircle2 className="w-2.5 h-2.5" />
-                          <span>ទំនេរ</span>
+                          {isVacantLong || isVacantWaiting ? (
+                            <Clock className="w-2.5 h-2.5 shrink-0" />
+                          ) : (
+                            <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                          )}
+                          <span>{vacantMeta?.shortLabel || 'ទំនេរ'}</span>
                         </div>
                       )}
                     </div>

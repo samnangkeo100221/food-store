@@ -177,7 +177,7 @@ alter table public.pos_expenses enable row level security;
 
 -- Ensure server-side service_role always has full privileges on all POS tables
 grant usage on schema public to service_role;
-grant all on table
+grant all privileges on table
   public.pos_accounts,
   public.pos_tables,
   public.pos_foods,
@@ -185,3 +185,5 @@ grant all on table
   public.pos_receipts,
   public.pos_expenses
 to service_role;
+grant usage, select on all sequences in schema public to service_role;
+notify pgrst, 'reload schema';

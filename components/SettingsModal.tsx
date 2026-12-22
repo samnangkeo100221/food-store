@@ -13,20 +13,15 @@ import SupabaseTransferSection, {
 import type { PublicAccount } from '@/lib/auth-types';
 import {
   Check,
-  Cloud,
-  CloudOff,
-  Copy,
   DatabaseBackup,
   Download,
   FolderUp,
   LogOut,
   Moon,
   Palette,
-  RefreshCw,
   Snowflake,
   Sparkles,
   Sun,
-  UploadCloud,
   X,
 } from 'lucide-react';
 import type { CloudSyncStatus } from '@/lib/pos-api';
@@ -83,7 +78,6 @@ export default function SettingsModal({
   isSyncing = false,
   lastSyncedAt = null,
   onSyncPull,
-  onSyncPush,
   onExportBackup,
   onImportBackupFile,
   backupFeedback = null,
@@ -192,186 +186,25 @@ export default function SettingsModal({
         {/* Install App (PWA) Section */}
         <PWAInstallButton variant="card" />
 
-        {/* Transfer Data to Supabase Section */}
+        {/* Unified Supabase Cloud Sync & Transfer Section */}
         <SupabaseTransferSection
           cloudStatus={cloudStatus}
           activeBranchId={activeBranchId}
           activeBranchLabel={activeBranchLabel}
           isSyncing={isSyncing}
+          lastSyncedAt={lastSyncedAt}
+          pendingSyncCount={pendingSyncCount}
+          isFlushingQueue={isFlushingQueue}
+          syncFeedback={syncFeedback}
           localCounts={localCounts}
           lastTransferResult={lastTransferResult}
+          onSyncPull={onSyncPull}
+          onRetryQueue={onRetryQueue}
           onTransferLocal={onTransferLocalToSupabase}
           onTransferBackupFile={onTransferBackupToSupabase}
           onCopySql={handleCopySql}
           copiedSql={copiedSql}
         />
-
-        {/* Cloud Sync (Multi-device Supabase) Section */}
-        <div
-          className="rounded-2xl border p-3.5 space-y-2.5"
-          style={{
-            backgroundColor: 'var(--t-surface-nested)',
-            borderColor: 'var(--t-border-strong)',
-          }}
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-start gap-2.5">
-              <div
-                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
-                style={
-                  cloudStatus === 'connected'
-                    ? {
-                        backgroundColor: 'var(--t-emerald-soft)',
-                        borderColor: 'var(--t-emerald-border)',
-                        color: 'var(--t-emerald-text)',
-                      }
-                    : {
-                        backgroundColor: 'var(--t-amber-soft)',
-                        borderColor: 'var(--t-amber-border)',
-                        color: 'var(--t-amber-text)',
-                      }
-                }
-              >
-                {cloudStatus === 'connected' ? (
-                  <Cloud className="w-4 h-4" />
-                ) : (
-                  <CloudOff className="w-4 h-4" />
-                )}
-              </div>
-              <div>
-                <div className="text-sm font-bold flex flex-wrap items-center gap-1.5" style={{ color: 'var(--t-text-primary)' }}>
-                  <span>ទិន្នន័យអនឡាញ (Supabase Cloud Sync)</span>
-                  <span
-                    className="text-[10px] px-2 py-0.5 rounded-md border font-bold"
-                    style={{
-                      backgroundColor: 'var(--t-accent-soft)',
-                      borderColor: 'var(--t-accent-soft-border)',
-                      color: 'var(--t-accent)',
-                    }}
-                  >
-                    {activeBranchId
-                      ? `គណនី៖ ${activeBranchLabel || activeBranchId} (${activeBranchId})`
-                      : 'សរុបម្ចាស់ (shop2 + shop3)'}
-                  </span>
-                </div>
-                <div className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-muted)' }}>
-                  {cloudStatus === 'connected'
-                    ? `ភ្ជាប់រួចរាល់ — ធ្វើសមកាលកម្មស្វ័យប្រវត្តិលើគ្រប់ឧបករណ៍${
-                        lastSyncedAt
-                          ? ` (${new Date(lastSyncedAt).toLocaleTimeString('km-KH', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })})`
-                          : ''
-                      }`
-                    : cloudStatus === 'checking'
-                    ? 'កំពុងពិនិត្យការភ្ជាប់...'
-                    : cloudStatus === 'schema_missing'
-                    ? 'ភ្ជាប់ Supabase បានហើយ! នៅខ្វះតែបង្កើតតារាង — ចុច «ចម្លង SQL» ទៅ Run ក្នុង Supabase SQL Editor។'
-                    : cloudStatus === 'auth_error'
-                    ? 'Supabase បដិសេធសិទ្ធិ (42501)៖ សូមពិនិត្យ SUPABASE_SERVICE_ROLE_KEY ថាជា service_role / secret key (មិនមែន anon) ហើយ Run SQL ថ្មីដែលមាន GRANT។'
-                    : cloudStatus === 'db_error'
-                    ? 'មិនអាចភ្ជាប់ទៅ Supabase បានទេ។ កំពុងប្រើទិន្នន័យក្នុងឧបករណ៍។'
-                    : 'កំពុងរក្សាទុកក្នុងឧបករណ៍នេះ (មិនទាន់ដាក់ SUPABASE_URL / KEY)'}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center flex-wrap gap-1.5 shrink-0">
-              {activeBranchLabel && (
-                <button
-                  type="button"
-                  onClick={handleCopySql}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all"
-                  style={{
-                    backgroundColor: 'var(--t-surface-elevated)',
-                    borderColor: 'var(--t-border-strong)',
-                    color: 'var(--t-text-primary)',
-                  }}
-                >
-                  {copiedSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedSql ? 'បានចម្លង SQL!' : 'ចម្លង SQL'}</span>
-                </button>
-              )}
-              {onSyncPull && (
-                <button
-                  type="button"
-                  disabled={isSyncing}
-                  onClick={onSyncPull}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all disabled:opacity-60"
-                  style={{
-                    backgroundColor: 'var(--t-surface-elevated)',
-                    borderColor: 'var(--t-border-strong)',
-                    color: 'var(--t-text-primary)',
-                  }}
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                  <span>
-                    {activeBranchId ? `ទាញយក (${activeBranchId}) → Local` : 'ទាញយកសរុប (២ ហាង)'}
-                  </span>
-                </button>
-              )}
-              {onSyncPush && cloudStatus === 'connected' && (
-                <button
-                  type="button"
-                  disabled={isSyncing}
-                  onClick={onSyncPush}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold theme-cta transition-all disabled:opacity-60"
-                >
-                  <UploadCloud className="w-3.5 h-3.5" />
-                  <span>{activeBranchId ? `រក្សាទុក Local → (${activeBranchId})` : 'រក្សាទុក Local → Supabase'}</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <p className="text-[11px]" style={{ color: 'var(--t-text-muted)' }}>
-            * គ្មានទិន្នន័យស្ទួន៖ ទិន្នន័យដែលមាន ID ដូចគ្នានឹងត្រូវអាប់ដេត ហើយទិន្នន័យដែលលុបនឹងត្រូវលុបដូចគ្នា (សួរបញ្ជាក់ជានិច្ច)។
-          </p>
-
-          {pendingSyncCount > 0 && (
-            <div
-              className="flex items-center justify-between gap-2 text-[11px] font-semibold px-2.5 py-2 rounded-lg border"
-              style={{
-                backgroundColor: 'var(--t-amber-soft)',
-                borderColor: 'var(--t-amber-border)',
-                color: 'var(--t-amber-text)',
-              }}
-            >
-              <span>
-                មានប្រតិបត្តិការរង់ចាំ Sync (Offline Queue)៖ {pendingSyncCount} ធាតុ
-              </span>
-              {onRetryQueue && (
-                <button
-                  type="button"
-                  disabled={isFlushingQueue}
-                  onClick={onRetryQueue}
-                  className="px-2.5 py-1 rounded-lg border text-[10px] font-bold shrink-0 disabled:opacity-60"
-                  style={{
-                    backgroundColor: 'var(--t-surface-card)',
-                    borderColor: 'var(--t-amber-border)',
-                    color: 'var(--t-text-primary)',
-                  }}
-                >
-                  {isFlushingQueue ? 'កំពុង Sync...' : 'Sync ឥឡូវ'}
-                </button>
-              )}
-            </div>
-          )}
-
-          {syncFeedback && (
-            <div
-              className="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border"
-              style={{
-                backgroundColor: 'var(--t-accent-soft)',
-                borderColor: 'var(--t-accent-soft-border)',
-                color: 'var(--t-accent)',
-              }}
-            >
-              {syncFeedback}
-            </div>
-          )}
-        </div>
 
         {/* Backup & Restore Section */}
         <div

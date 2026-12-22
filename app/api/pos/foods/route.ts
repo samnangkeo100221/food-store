@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseServerClient, mapDomainFoodToDb } from '@/lib/supabase-server';
+import {
+  getSupabaseServerClient,
+  isPermissionDeniedError,
+  mapDomainFoodToDb,
+} from '@/lib/supabase-server';
 import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
 import { sanitizeFoodItem, sanitizeString } from '@/lib/pos-validation';
 import type { FoodItem, OrderItem } from '@/lib/types';
@@ -29,6 +33,15 @@ export async function POST(req: NextRequest) {
       .from('pos_foods')
       .upsert(mapDomainFoodToDb(item, branchId), { onConflict: 'branch_id,id' });
     if (error) {
+      if (isPermissionDeniedError(error)) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission on pos_foods (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
+        );
+      }
       console.error('Supabase POST /foods error:', error.message);
       return NextResponse.json({ error: 'Failed to save food item.' }, { status: 500 });
     }
@@ -67,6 +80,15 @@ export async function DELETE(req: NextRequest) {
       .eq('branch_id', branchId)
       .eq('id', id);
     if (error) {
+      if (isPermissionDeniedError(error)) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission on pos_foods (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
+        );
+      }
       console.error('Supabase DELETE /foods error:', error.message);
       return NextResponse.json({ error: 'Failed to delete food item.' }, { status: 500 });
     }
@@ -129,6 +151,15 @@ export async function PUT(req: NextRequest) {
           { onConflict: 'branch_id,id' }
         );
       if (insError) {
+        if (isPermissionDeniedError(insError)) {
+          return NextResponse.json(
+            {
+              code: 'auth_error',
+              error: 'Supabase denied permission on pos_foods (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+            },
+            { status: 403 }
+          );
+        }
         console.error('Supabase PUT /foods insert error:', insError.message);
         return NextResponse.json({ error: 'Failed to save foods.' }, { status: 500 });
       }
@@ -149,6 +180,15 @@ export async function PUT(req: NextRequest) {
         .delete()
         .eq('branch_id', branchId);
       if (delError) {
+        if (isPermissionDeniedError(delError)) {
+          return NextResponse.json(
+            {
+              code: 'auth_error',
+              error: 'Supabase denied permission on pos_foods (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+            },
+            { status: 403 }
+          );
+        }
         console.error('Supabase PUT /foods clear error:', delError.message);
         return NextResponse.json({ error: 'Failed to clear foods.' }, { status: 500 });
       }

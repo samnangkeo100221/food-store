@@ -6,7 +6,13 @@ import {
   renameFoodCategory,
   removeFoodCategory,
 } from './food-categories';
-import type { FoodItem, OrderItem } from './types';
+import {
+  getVacantIdleLevel,
+  formatIdleDurationKh,
+  reconcileVacantSince,
+  renameVacantSinceKey,
+} from './table-idle';
+import type { FoodItem, OrderItem, SaleReceipt } from './types';
 
 function makeOrder(partial: Partial<OrderItem> & { itemId: string; quantity: number; sellingPrice: number }): OrderItem {
   return {
@@ -97,4 +103,54 @@ test('removeFoodCategory prevents removing last category and reassigns items', (
   assert.deepEqual(removed.categories, ['ភេសជ្ជៈ']);
   assert.equal(removed.fallbackCategory, 'ភេសជ្ជៈ');
   assert.equal(removed.updatedFoods?.[0].category, 'ភេសជ្ជៈ');
+});
+
+test('getVacantIdleLevel classifies fresh, waiting, and long idle tables', () => {
+  assert.equal(getVacantIdleLevel(0), 'fresh');
+  assert.equal(getVacantIdleLevel(14 * 60_000), 'fresh');
+  assert.equal(getVacantIdleLevel(15 * 60_000), 'waiting');
+  assert.equal(getVacantIdleLevel(44 * 60_000), 'waiting');
+  assert.equal(getVacantIdleLevel(45 * 60_000), 'long');
+  assert.equal(getVacantIdleLevel(120 * 60_000), 'long');
+});
+
+test('formatIdleDurationKh formats minutes, hours, and days concisely', () => {
+  assert.equal(formatIdleDurationKh(20_000), 'ទើបទំនេរ');
+  assert.equal(formatIdleDurationKh(5 * 60_000), '5 នាទី');
+  assert.equal(formatIdleDurationKh(60 * 60_000), '1 ម៉ោង');
+  assert.equal(formatIdleDurationKh(75 * 60_000), '1 ម៉. 15 ន.');
+  assert.equal(formatIdleDurationKh(26 * 60 * 60_000), '1 ថ្ងៃ 2 ម៉.');
+});
+
+test('reconcileVacantSince clears occupied/deleted tables and seeds from latest receipt', () => {
+  const now = 100 * 60_000;
+  const receipts: SaleReceipt[] = [
+    {
+      id: 'r1',
+      invoiceNo: 'INV-1',
+      timestamp: 40 * 60_000,
+      tableNo: 'តុ 2',
+      items: [],
+      totalAmount: 10000,
+      totalCost: 5000,
+      totalProfit: 5000,
+      cashReceived: 10000,
+      changeAmount: 0,
+      paymentMethod: 'cash',
+    },
+  ];
+  const prev = { 'តុ 1': 80 * 60_000, 'តុ 3': 10 * 60_000, deleted: 5 * 60_000 };
+  const orders: Record<string, OrderItem[]> = {
+    'តុ 3': [makeOrder({ itemId: 'a', quantity: 1, sellingPrice: 5000 })],
+  };
+  const next = reconcileVacantSince(prev, ['តុ 1', 'តុ 2', 'តុ 3', 'តុ 4'], orders, now, receipts);
+  assert.equal(next['តុ 1'], 80 * 60_000);
+  assert.equal(next['តុ 2'], 40 * 60_000);
+  assert.equal('តុ 3' in next, false);
+  assert.equal('deleted' in next, false);
+  assert.equal(next['តុ 4'], now);
+
+  const renamed = renameVacantSinceKey(next, 'តុ 1', 'តុ VIP');
+  assert.equal(renamed['តុ VIP'], 80 * 60_000);
+  assert.equal('តុ 1' in renamed, false);
 });

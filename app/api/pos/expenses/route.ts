@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   getSupabaseServerClient,
   isMissingTableError,
+  isPermissionDeniedError,
   mapDomainExpenseToDb,
 } from '@/lib/supabase-server';
 import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
@@ -41,6 +42,15 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           { error: 'pos_expenses table missing. Run updated SQL schema.', schemaMissing: true },
           { status: 503 }
+        );
+      }
+      if (isPermissionDeniedError(error)) {
+        return NextResponse.json(
+          {
+            code: 'auth_error',
+            error: 'Supabase denied permission on pos_expenses (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+          },
+          { status: 403 }
         );
       }
       console.error('Supabase POST /expenses error:', error.message);
@@ -86,6 +96,15 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json(
         { error: 'pos_expenses table missing. Run updated SQL schema.', schemaMissing: true },
         { status: 503 }
+      );
+    }
+    if (isPermissionDeniedError(error)) {
+      return NextResponse.json(
+        {
+          code: 'auth_error',
+          error: 'Supabase denied permission on pos_expenses (check SUPABASE_SERVICE_ROLE_KEY and GRANTs).',
+        },
+        { status: 403 }
       );
     }
     console.error('Supabase DELETE /expenses error:', error.message);

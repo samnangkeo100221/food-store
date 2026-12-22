@@ -889,3 +889,21 @@ html.dark.theme-frost .text-neutral-900\/80 {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(120, 130, 150, 0.45);
 }
+
+/* Semantic sky tokens for vacant tables waiting 15-44 minutes (distinct from golden occupied tables) */
+:root,
+html.dark,
+html.dark.theme-frost {
+  --t-sky: #38bdf8;
+  --t-sky-soft: rgba(56, 189, 248, 0.14);
+  --t-sky-border: rgba(56, 189, 248, 0.42);
+  --t-sky-text: #7dd3fc;
+}
+
+html.theme-classic,
+html.theme-aura {
+  --t-sky: #0284c7;
+  --t-sky-soft: rgba(2, 132, 199, 0.11);
+  --t-sky-border: rgba(2, 132, 199, 0.36);
+  --t-sky-text: #0369a1;
+}
